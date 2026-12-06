@@ -12,6 +12,8 @@ A calm, full-screen Pomodoro timer meant to run on a second monitor while you st
 - Spotify: one playlist for focus, one for breaks, each with **Shuffle** or **Continue where I left off**. Any playlist or album works: search, paste a share link, or use what is currently playing. Music fades out/in between phases (on devices that allow volume control). Playback runs on any device of your account (e.g. your phone on a Bluetooth speaker)
 - Chime + optional desktop notification when a phase ends, auto-start options
 - Controls fade out while the timer runs, screen wake lock, fullscreen
+- Keeps switching phases while the tab is in the background; if the browser put the tab to sleep, it catches up the moment it wakes (music included)
+- Current song with its playback time in the corner
 - “What are you working on?” line and a daily session counter
 - Keyboard: `Space` start/pause · `R` reset · `S` skip · `1`–`4` modes · `T` theme · `F` fullscreen
 

@@ -134,9 +134,14 @@ input.intent:hover, input.intent:focus { border-bottom-color: var(--border); }
   display: flex; justify-content: space-between; align-items: center; gap: 16px;
   padding: 18px 28px; font-size: 13px; color: var(--muted);
 }
-.now-playing { display: flex; align-items: center; gap: 8px; max-width: 50%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.now-playing { display: flex; align-items: center; gap: 8px; max-width: 55%; min-width: 0; white-space: nowrap; }
+.np-title { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.np-time { flex: none; font-variant-numeric: tabular-nums; opacity: .8; }
+.np-time::before { content: "·"; margin-right: 8px; opacity: .6; }
 .now-playing::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #1ed760; flex: none; }
-.now-playing:empty { display: none; }
+.now-playing[hidden] { display: none; }
+.now-playing { transition: opacity .6s var(--ease); }
+body.idle .now-playing { opacity: .6; }
 .now-playing.paused::before { background: var(--muted); }
 
 /* Drawer */

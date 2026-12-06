@@ -80,15 +80,16 @@
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
 
-  function start() {
+  /** `from`: when the phase began (defaults to now). `quiet`: leave Spotify alone (catch-up). */
+  function start(from = Date.now(), quiet = false) {
     if (timer.running) return;
-    timer.endAt = Date.now() + remainingMs();
+    timer.endAt = from + remainingMs();
     timer.remaining = null;
     timer.running = true;
     saveTimer();
     render();
     updateWakeLock();
-    music.onStart(timer.phase);
+    if (!quiet) music.onStart(timer.phase);
   }
 
   function pause() {
@@ -129,22 +130,43 @@
     return { phase: 'focus', running: false, endAt: 0, remaining: null, long: false, count };
   }
 
-  function advance(completed) {
+  /** Skip to the next phase by hand. */
+  function advance() {
     const wasRunning = timer.running;
-    const prev = timer.phase;
-    music.leave(prev);
-    timer = nextTimer(completed);
+    music.leave(timer.phase);
+    timer = nextTimer(false);
     saveTimer();
-
-    const auto = completed ? (timer.phase === 'break' ? settings.autoBreak : settings.autoFocus) : wasRunning;
-    if (auto) start();
+    if (wasRunning) start();
     else { render(); updateWakeLock(); music.pause(); }
   }
 
-  function complete() {
-    const finished = timer.phase;
+  /**
+   * Handles every phase that has run out — also several in a row when the page was asleep
+   * in the background. Each new phase starts exactly when the previous one ended, so the
+   * schedule stays correct; Spotify only gets the final state.
+   */
+  function completeDue() {
+    if (!timer.running || remainingMs() > 0) return;
+    const startPhase = timer.phase;
+    let finished;
+    for (let i = 0; i < 200 && timer.running && remainingMs() <= 0; i++) {
+      finished = timer.phase;
+      const endedAt = timer.endAt;
+      timer = nextTimer(true);
+      const auto = timer.phase === 'break' ? settings.autoBreak : settings.autoFocus;
+      if (auto) start(endedAt, true);
+    }
+    saveTimer();
+    render();
+    updateWakeLock();
+    // Caught up into the same kind of phase (e.g. focus → break → focus while asleep): the music
+    // that is playing is already right, so leave it alone.
+    if (!(timer.running && timer.phase === startPhase)) {
+      music.leave(startPhase);
+      if (timer.running) music.onStart(timer.phase);
+      else music.pause();
+    }
     chime(finished);
-    advance(true);
     notify(finished === 'focus'
       ? (timer.long ? 'Great work — time for a long break.' : 'Focus session done — time for a break.')
       : 'Break is over — back to focus.');
@@ -168,9 +190,13 @@
   /* Ticks come from a worker so they keep coming when the tab is in the background. */
   const ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 250);'], { type: 'text/javascript' })));
   ticker.onmessage = () => {
-    if (timer.running && remainingMs() <= 0) complete();
+    completeDue();
     render();
+    renderTrackTime();
   };
+  // When a sleeping tab wakes up, catch up right away instead of waiting for the next tick.
+  ['visibilitychange', 'focus', 'pageshow', 'resume', 'online'].forEach(e =>
+    (e === 'visibilitychange' || e === 'resume' ? document : window).addEventListener(e, () => { completeDue(); render(); }));
 
   /* ---------- Rendering ---------- */
   let lastRender = '';
@@ -281,7 +307,15 @@
   }
 
   let wakeLock = null;
+  let releaseWebLock = null;
   async function updateWakeLock() {
+    // While the timer runs, hold a Web Lock: browsers avoid freezing background tabs that hold one.
+    if (timer.running && !releaseWebLock && navigator.locks) {
+      navigator.locks.request('pomodoro-running', () => new Promise(r => { releaseWebLock = r; })).catch(() => {});
+    } else if (!timer.running && releaseWebLock) {
+      releaseWebLock();
+      releaseWebLock = null;
+    }
     const want = settings.wake && timer.running && document.visibilityState === 'visible';
     try {
       if (want && !wakeLock && 'wakeLock' in navigator) {
@@ -311,6 +345,38 @@
     }, 4000);
   }
   ['mousemove', 'pointerdown', 'keydown', 'touchstart'].forEach(e => document.addEventListener(e, wake, { passive: true }));
+
+  /* ---------- Now playing (title + track time) ---------- */
+  let track = null; // { progress, duration, playing, at }
+  const clock = ms => {
+    const t = Math.max(0, Math.floor(ms / 1000));
+    return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+  };
+  function showTrack(st) {
+    if (!st?.item) {
+      track = null;
+      el.nowPlaying.hidden = true;
+      return;
+    }
+    const artists = (st.item.artists || (st.item.show ? [st.item.show] : [])).map(a => a.name).join(', ');
+    $('npTitle').textContent = artists ? `${st.item.name} — ${artists}` : st.item.name;
+    el.nowPlaying.classList.toggle('paused', !st.is_playing);
+    el.nowPlaying.hidden = false;
+    track = { progress: st.progress_ms || 0, duration: st.item.duration_ms || 0, playing: !!st.is_playing, at: Date.now(), uri: st.item.uri };
+    renderTrackTime();
+  }
+  let trackEndPoll = null;
+  function renderTrackTime() {
+    if (!track) return;
+    const pos = track.progress + (track.playing ? Date.now() - track.at : 0);
+    const shown = Math.min(pos, track.duration || pos);
+    $('npTime').textContent = track.duration ? `${clock(shown)} / ${clock(track.duration)}` : clock(shown);
+    // Song is over: ask Spotify for the next one instead of waiting for the regular poll.
+    if (track.playing && track.duration && pos > track.duration + 1500 && trackEndPoll !== track.uri) {
+      trackEndPoll = track.uri;
+      music.poll();
+    }
+  }
 
   /* ---------- Spotify integration ---------- */
   const playlistId = uri => (uri || '').split(':').pop();
@@ -427,13 +493,11 @@
 
     async function poll() {
       clearTimeout(pollTimer);
-      if (!Spotify.isConnected()) { el.nowPlaying.textContent = ''; return; }
+      if (!Spotify.isConnected()) { showTrack(null); return; }
       try {
         const st = await Spotify.state();
         if (st?.item) {
-          const artists = (st.item.artists || st.item.show && [st.item.show] || []).map(a => a.name).join(', ');
-          el.nowPlaying.textContent = artists ? `${st.item.name} — ${artists}` : st.item.name;
-          el.nowPlaying.classList.toggle('paused', !st.is_playing);
+          showTrack(st);
           el.nowPlaying.title = st.device?.name ? `Playing on ${st.device.name}` : '';
           // Keep "continue where I left off" positions fresh.
           if (active() && st.is_playing && loadedPhase) {
@@ -444,7 +508,7 @@
             }
           }
         } else {
-          el.nowPlaying.textContent = '';
+          showTrack(null);
         }
       } catch {}
       if (document.visibilityState === 'visible') pollTimer = setTimeout(poll, 15000);
@@ -572,7 +636,7 @@
   $('changeClientId').onclick = () => { settings.clientId = ''; saveSettings(); refreshSpotifyUI(); };
   $('connectBtn').onclick = () => Spotify.login().catch(e => toast(e.message));
   $('disconnectBtn').onclick = () => {
-    Spotify.logout(); music.forget(); el.nowPlaying.textContent = ''; loadedLists = false; refreshSpotifyUI();
+    Spotify.logout(); music.forget(); showTrack(null); loadedLists = false; refreshSpotifyUI();
   };
   $('refreshDevices').onclick = () => loadDevices(true);
   $('testFocus').onclick = () => music.test('focus');
@@ -750,7 +814,7 @@
   /* ---------- Wiring ---------- */
   el.start.onclick = () => (timer.running ? pause() : start());
   el.reset.onclick = reset;
-  el.skip.onclick = () => advance(false);
+  el.skip.onclick = () => advance();
   $('themeBtn').onclick = cycleTheme;
   $('settingsBtn').onclick = () => openDrawer(true);
   $('closeDrawer').onclick = () => openDrawer(false);
@@ -774,7 +838,7 @@
     switch (e.key.toLowerCase()) {
       case ' ': e.preventDefault(); timer.running ? pause() : start(); break;
       case 'r': reset(); break;
-      case 's': advance(false); break;
+      case 's': advance(); break;
       case 't': cycleTheme(); break;
       case 'f': toggleFullscreen(); break;
       case '1': case '2': case '3': case '4': setMode(modes()[Number(e.key) - 1].id); break;
@@ -782,18 +846,18 @@
   });
 
   /* ---------- Boot ---------- */
+  // A timer that ran out while the page was closed: move on to the next phase, but don't auto-start
+  // (no surprise music hours later). A page that was merely asleep in the background catches up fully.
+  if (timer.running && remainingMs() <= 0) {
+    timer = nextTimer(true);
+    saveTimer();
+  }
+
   applyTheme();
   renderModes();
   render();
   updateWakeLock();
   wake();
-
-  // A timer that ran out while the page was closed: just move on to the next phase (without auto-start chains).
-  if (timer.running && remainingMs() <= 0) {
-    timer = nextTimer(true);
-    saveTimer();
-    render();
-  }
 
   Spotify.handleRedirect()
     .then(done => {

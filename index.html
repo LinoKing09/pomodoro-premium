@@ -47,8 +47,76 @@
 
   <footer class="bottom">
     <div class="stats chrome" id="stats"></div>
-    <div class="now-playing" id="nowPlaying" hidden><span class="np-title" id="npTitle"></span><span class="np-time" id="npTime"></span></div>
+    <div class="bottom-right">
+      <div class="now-playing" id="nowPlaying" hidden><span class="np-title" id="npTitle"></span><span class="np-time" id="npTime"></span></div>
+      <div class="dock chrome">
+        <button class="icon-btn" id="statsBtn" title="Weekly statistics (W)" aria-label="Weekly statistics" aria-controls="statsPanel" aria-expanded="false">
+          <svg viewBox="0 0 24 24"><path d="M5 20V12M12 20V5M19 20v-9"/></svg>
+        </button>
+        <button class="icon-btn" id="planBtn" title="Schedule (P)" aria-label="Schedule" aria-controls="planPanel" aria-expanded="false">
+          <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M8 3v4M16 3v4M4 10h16M8 14h3M8 17h6"/></svg>
+        </button>
+      </div>
+    </div>
   </footer>
+
+  <section class="panel" id="planPanel" aria-label="Schedule">
+    <div class="panel-head">
+      <div>
+        <h2>Schedule</h2>
+        <p class="panel-sub" id="planSummary"></p>
+      </div>
+      <button class="icon-btn" data-close-panel aria-label="Close schedule">
+        <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>
+      </button>
+    </div>
+    <div class="panel-body">
+      <ol class="plan-list" id="planList"></ol>
+      <p class="plan-empty" id="planEmpty">Plan how many sessions you want to do. Each session comes with its break; times are filled in automatically.</p>
+    </div>
+    <div class="panel-foot">
+      <button class="btn add" id="planAdd">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add session
+      </button>
+      <button class="link" id="planClear">Clear</button>
+    </div>
+  </section>
+
+  <section class="panel" id="statsPanel" aria-label="Weekly statistics">
+    <div class="panel-head">
+      <div>
+        <h2 id="statsTitle">This week</h2>
+        <p class="panel-sub" id="statsRange"></p>
+      </div>
+      <div class="panel-actions">
+        <button class="icon-btn" id="statsPrev" aria-label="Previous week">
+          <svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>
+        </button>
+        <button class="icon-btn" id="statsNext" aria-label="Next week">
+          <svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
+        <button class="icon-btn" data-close-panel aria-label="Close statistics">
+          <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="panel-body">
+      <div class="hero">
+        <strong id="statsTotal">0 min</strong>
+        <span id="statsSessions">0 sessions</span>
+      </div>
+      <div class="chart" id="statsChart" role="img">
+        <div class="bars"></div>
+        <div class="days"></div>
+        <div class="tip" hidden></div>
+      </div>
+      <dl class="tiles">
+        <div><dt>Daily average</dt><dd id="statsAvg">0 min</dd></div>
+        <div><dt>Best day</dt><dd id="statsBest">—</dd></div>
+        <div><dt>Streak</dt><dd id="statsStreak">0 days</dd></div>
+      </dl>
+    </div>
+  </section>
 
   <div class="scrim" id="scrim"></div>
   <aside class="drawer" id="drawer" aria-hidden="true" aria-label="Settings">
@@ -75,6 +143,7 @@
       <label class="row"><span>Desktop notifications</span><input type="checkbox" id="optNotify"></label>
       <label class="row"><span>Keep screen awake</span><input type="checkbox" id="optWake"></label>
       <label class="row"><span>Hide controls while running</span><input type="checkbox" id="optAutoHide"></label>
+      <label class="row"><span>Also hide schedule &amp; statistics</span><input type="checkbox" id="optCollapsePanels"></label>
       <label class="row"><span>Long break</span><input type="checkbox" id="optLongBreak"></label>
       <label class="row"><span>Long break after</span><select id="longEvery" class="mini"></select></label>
       <div class="field">
@@ -147,8 +216,8 @@
         </div>
 
         <div class="row">
-          <button class="btn" id="testFocus">Test focus music</button>
-          <button class="btn" id="testBreak">Test break music</button>
+          <button class="btn" id="testFocus">Play test focus music</button>
+          <button class="btn" id="testBreak">Play test break music</button>
         </div>
         <button class="link small" id="resetPositions">Forget saved playlist positions</button>
       </div>
@@ -161,6 +230,8 @@
         <li><kbd>R</kbd> Reset</li>
         <li><kbd>S</kbd> Skip phase</li>
         <li><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd> Switch mode</li>
+        <li><kbd>P</kbd> Schedule</li>
+        <li><kbd>W</kbd> Weekly statistics</li>
         <li><kbd>T</kbd> Switch theme</li>
         <li><kbd>F</kbd> Fullscreen</li>
       </ul>

@@ -22,6 +22,8 @@
     wake: true,
     autoHide: true,
     intent: '',
+    collapsePanels: false,
+    panel: '',
     clientId: '',
     music: true,
     pauseMusic: true,
@@ -48,14 +50,36 @@
   settings.custom = { ...DEFAULTS.custom, ...settings.custom };
   const saveSettings = () => store.set('pomo.settings', settings);
 
-  let timer = { phase: 'focus', running: false, endAt: 0, remaining: null, long: false, count: 0, ...store.get('pomo.timer', {}) };
+  let timer = { phase: 'focus', running: false, endAt: 0, remaining: null, long: false, count: 0, itemId: null, ...store.get('pomo.timer', {}) };
   const saveTimer = () => store.set('pomo.timer', timer);
 
   const positions = store.get('pomo.positions', {}); // playlistId -> { trackUri, progressMs }
   const savePositions = () => store.set('pomo.positions', positions);
 
-  const today = () => new Date().toLocaleDateString('en-CA');
-  let stats = store.get('pomo.stats', { date: today(), sessions: 0, minutes: 0 });
+  /* Plan ("schedule"): sessions run in order, each one = focus + break. The first item is the current one. */
+  const plan = store.get('pomo.plan', []); // [{ id, preset, topic }]
+  const savePlan = () => store.set('pomo.plan', plan);
+  const newId = () => Math.random().toString(36).slice(2, 10);
+
+  /* History: focus sessions and minutes per day (YYYY-MM-DD). */
+  const dayKey = (d = new Date()) => d.toLocaleDateString('en-CA');
+  const today = () => dayKey();
+  const history = store.get('pomo.history', {});
+  {
+    // Carry over the counter from the version that only knew "today".
+    const old = store.get('pomo.stats', null);
+    if (old?.date && old.sessions && !history[old.date]) {
+      history[old.date] = { sessions: old.sessions, minutes: old.minutes };
+      store.set('pomo.history', history);
+    }
+  }
+  function logSession(minutes) {
+    const d = history[today()] || (history[today()] = { sessions: 0, minutes: 0 });
+    d.sessions += 1;
+    d.minutes += minutes;
+    store.set('pomo.history', history);
+    weekStats.render();
+  }
 
   /* ---------- DOM ---------- */
   const $ = id => document.getElementById(id);
@@ -68,10 +92,18 @@
 
   /* ---------- Timer ---------- */
   const modes = () => [...PRESETS, { id: 'custom', name: 'Custom', ...settings.custom }];
-  const mode = () => modes().find(m => m.id === settings.mode) || PRESETS[0];
+  const presetById = id => modes().find(m => m.id === id) || PRESETS[0];
+  /** The plan item the timer is in right now (always the first one), or null. */
+  const currentItem = () => (timer.itemId && plan[0]?.id === timer.itemId ? plan[0] : null);
+  const activeModeId = () => currentItem()?.preset || settings.mode;
+  const mode = () => presetById(activeModeId());
   const phaseKey = () => timer.phase === 'focus' ? 'focus' : (timer.long ? 'long' : 'break');
   const duration = () => (mode()[phaseKey()] * 60000) / SPEED;
   const remainingMs = () => timer.running ? Math.max(0, timer.endAt - Date.now()) : (timer.remaining ?? duration());
+  const started = () => timer.running || timer.remaining != null;
+
+  // Drop a stale link to a plan item (e.g. the plan was cleared in another tab).
+  if (timer.itemId && !currentItem()) timer.itemId = null;
 
   function format(ms) {
     const total = Math.ceil(ms / 1000);
@@ -112,32 +144,48 @@
     if (wasRunning && settings.pauseMusic) music.pause();
   }
 
-  /** The state after the current phase. `completed` = the phase ran out (vs. skipped). */
-  function nextTimer(completed) {
+  /** Keeps the time already spent when the current phase gets a new length. */
+  function retime(oldDuration) {
+    const newDuration = duration();
+    if (timer.running) {
+      const elapsed = oldDuration - (timer.endAt - Date.now());
+      timer.endAt = Date.now() + Math.max(0, newDuration - elapsed);
+    } else if (timer.remaining != null) {
+      timer.remaining = Math.max(0, newDuration - (oldDuration - timer.remaining));
+    }
+    saveTimer();
+    render();
+  }
+
+  /**
+   * Moves the timer to the next phase. `completed` = the phase ran out (vs. skipped).
+   * A finished break removes its plan item. Returns true when that was the last planned session.
+   */
+  function step(completed) {
+    schedule.retire();
     let count = timer.count || 0;
+    const item = currentItem();
     if (timer.phase === 'focus') {
-      if (completed) {
-        rollStats();
-        stats.sessions += 1;
-        stats.minutes += mode().focus;
-        store.set('pomo.stats', stats);
-        count += 1;
-      }
+      if (completed) { logSession(mode().focus); count += 1; }
       const long = settings.longBreak && count >= settings.longEvery;
-      return { phase: 'break', running: false, endAt: 0, remaining: null, long, count };
+      timer = { phase: 'break', running: false, endAt: 0, remaining: null, long, count, itemId: item?.id || null };
+      return false;
     }
     if (timer.long) count = 0;
-    return { phase: 'focus', running: false, endAt: 0, remaining: null, long: false, count };
+    if (item) { plan.shift(); savePlan(); }
+    timer = { phase: 'focus', running: false, endAt: 0, remaining: null, long: false, count, itemId: plan[0]?.id || null };
+    return !!item && plan.length === 0;
   }
 
   /** Skip to the next phase by hand. */
   function advance() {
     const wasRunning = timer.running;
     music.leave(timer.phase);
-    timer = nextTimer(false);
+    const planDone = step(false);
     saveTimer();
-    if (wasRunning) start();
+    if (wasRunning && !planDone) start();
     else { render(); updateWakeLock(); music.pause(); }
+    if (planDone) toast('Schedule complete. Nice work!');
   }
 
   /**
@@ -149,10 +197,12 @@
     if (!timer.running || remainingMs() > 0) return;
     const startPhase = timer.phase;
     let finished;
+    let planDone = false;
     for (let i = 0; i < 200 && timer.running && remainingMs() <= 0; i++) {
       finished = timer.phase;
       const endedAt = timer.endAt;
-      timer = nextTimer(true);
+      planDone = step(true);
+      if (planDone) break;
       const auto = timer.phase === 'break' ? settings.autoBreak : settings.autoFocus;
       if (auto) start(endedAt, true);
     }
@@ -167,21 +217,37 @@
       else music.pause();
     }
     chime(finished);
-    notify(finished === 'focus'
-      ? (timer.long ? 'Great work — time for a long break.' : 'Focus session done — time for a break.')
-      : 'Break is over — back to focus.');
+    if (planDone) {
+      toast('Schedule complete. Nice work!', 6000);
+      notify('Schedule complete — all planned sessions are done.');
+    } else {
+      notify(finished === 'focus'
+        ? (timer.long ? 'Great work — time for a long break.' : 'Focus session done — time for a break.')
+        : 'Break is over — back to focus.');
+    }
   }
 
   function setMode(id) {
-    if (id === settings.mode) return;
+    if (id === activeModeId()) return;
+    const item = currentItem();
+    if (item) {
+      // A planned session: give it the new preset and keep the time already spent.
+      const old = duration();
+      settings.mode = id;
+      item.preset = id;
+      saveSettings();
+      savePlan();
+      retime(old);
+      return;
+    }
     if (timer.running && !confirm('Switching modes resets the current timer. Continue?')) return;
     const wasRunning = timer.running;
     settings.mode = id;
     saveSettings();
     music.leave(timer.phase);
-    timer = { phase: 'focus', running: false, endAt: 0, remaining: null, long: false, count: 0 };
+    if (plan[0]) { plan[0].preset = id; savePlan(); }
+    timer = { phase: 'focus', running: false, endAt: 0, remaining: null, long: false, count: 0, itemId: plan[0]?.id || null };
     saveTimer();
-    renderModes();
     render();
     updateWakeLock();
     if (wasRunning) music.pause();
@@ -193,6 +259,7 @@
     completeDue();
     render();
     renderTrackTime();
+    schedule.render();
   };
   // When a sleeping tab wakes up, catch up right away instead of waiting for the next tick.
   ['visibilitychange', 'focus', 'pageshow', 'resume', 'online'].forEach(e =>
@@ -200,11 +267,12 @@
 
   /* ---------- Rendering ---------- */
   let lastRender = '';
+  let lastModes = '';
   function render() {
     const ms = remainingMs();
     const text = format(ms);
     const phaseName = timer.phase === 'focus' ? 'Focus' : (timer.long ? 'Long break' : 'Break');
-    const key = `${text}|${phaseName}|${timer.running}|${timer.count}|${settings.longBreak}|${settings.longEvery}|${settings.mode}`;
+    const key = `${text}|${phaseName}|${timer.running}|${timer.count}|${settings.longBreak}|${settings.longEvery}|${activeModeId()}|${timer.itemId}|${duration()}`;
     if (key === lastRender) return;
     lastRender = key;
 
@@ -214,8 +282,25 @@
     document.body.dataset.phase = timer.phase;
     el.fill.style.width = `${(1 - ms / duration()) * 100}%`;
     el.start.textContent = timer.running ? 'Pause' : (timer.remaining != null ? 'Resume' : 'Start');
-    document.title = timer.running || timer.remaining != null ? `${text} · ${phaseName}` : 'Pomodoro';
+    document.title = started() ? `${text} · ${phaseName}` : 'Pomodoro';
+    const modesKey = `${activeModeId()}|${JSON.stringify(settings.custom)}`;
+    if (modesKey !== lastModes) { lastModes = modesKey; renderModes(); }
+    syncIntent();
     renderStats();
+    // Timer stopped (e.g. schedule finished): bring the controls back.
+    if (!timer.running && document.body.classList.contains('idle')) wake();
+  }
+
+  /** The "What are you working on?" line shows the topic of the planned session, if there is one. */
+  function syncIntent() {
+    if (document.activeElement === el.intent) return;
+    const value = currentItem() ? currentItem().topic : settings.intent;
+    if (el.intent.value !== value) el.intent.value = value;
+  }
+  function setIntent(value) {
+    const item = currentItem();
+    if (item) { item.topic = value; savePlan(); }
+    else { settings.intent = value; saveSettings(); }
   }
 
   /* One dot per session until the long break. */
@@ -232,21 +317,20 @@
     dots.title = `${done} of ${settings.longEvery} sessions until the long break`;
   }
 
-  function rollStats() {
-    if (stats.date !== today()) stats = { date: today(), sessions: 0, minutes: 0 };
-  }
+  const fmtMinutes = min => {
+    const h = Math.floor(min / 60), m = Math.round(min % 60);
+    return h ? `${h} h ${String(m).padStart(2, '0')} min` : `${m} min`;
+  };
   function renderStats() {
-    rollStats();
-    const h = Math.floor(stats.minutes / 60), m = stats.minutes % 60;
-    const time = h ? `${h} h ${m} min` : `${m} min`;
-    el.stats.textContent = `${stats.sessions} ${stats.sessions === 1 ? 'session' : 'sessions'} · ${time} focused today`;
+    const d = history[today()] || { sessions: 0, minutes: 0 };
+    el.stats.textContent = `${d.sessions} ${d.sessions === 1 ? 'session' : 'sessions'} · ${fmtMinutes(d.minutes)} focused today`;
   }
 
   function renderModes() {
     el.modes.innerHTML = '';
     for (const m of modes()) {
       const b = document.createElement('button');
-      b.className = 'mode' + (m.id === settings.mode ? ' active' : '');
+      b.className = 'mode' + (m.id === activeModeId() ? ' active' : '');
       b.innerHTML = `${m.name}<small>${m.focus}/${m.break}</small>`;
       b.title = `${m.focus} min focus · ${m.break} min break · ${m.long} min long break`;
       b.onclick = () => setMode(m.id);
@@ -338,7 +422,7 @@
     document.body.classList.remove('idle');
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
-      const typing = document.activeElement === el.intent;
+      const typing = !!document.activeElement?.matches('input, select, textarea');
       if (settings.autoHide && timer.running && !document.body.classList.contains('drawer-open') && !typing) {
         document.body.classList.add('idle');
       }
@@ -556,6 +640,306 @@
     };
   })();
 
+  /* ---------- Panels (bottom right) ---------- */
+  const X_ICON = '<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>';
+  const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+  const clockTime = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+  const panels = (() => {
+    function show(name) {
+      if (name) document.body.dataset.panel = name;
+      else delete document.body.dataset.panel;
+      settings.panel = name || '';
+      saveSettings();
+      for (const [id, n] of [['planBtn', 'plan'], ['statsBtn', 'stats']]) {
+        $(id).classList.toggle('active', name === n);
+        $(id).setAttribute('aria-expanded', String(name === n));
+      }
+      if (name === 'plan') schedule.render();
+      if (name === 'stats') weekStats.render();
+    }
+    const current = () => document.body.dataset.panel || '';
+    return {
+      toggle: name => show(current() === name ? '' : name),
+      close: () => show(''),
+      restore: () => show(['plan', 'stats'].includes(settings.panel) ? settings.panel : ''),
+      current,
+    };
+  })();
+
+  /* Schedule: a timetable of the planned sessions with clock times. */
+  const schedule = (() => {
+    const GHOST_MS = 5000;   // finished rows stay this long, then slide out
+    let ghosts = [];
+    const rowEls = new Map();
+    const list = $('planList');
+    const ms = min => (min * 60000) / SPEED;
+
+    /** Start/end times for the current phase and everything planned after it. */
+    function project() {
+      if (!plan.length) return [];
+      const rows = [];
+      const end0 = timer.running ? timer.endAt : Date.now() + remainingMs();
+      const cur = currentItem();
+      const first = cur || { id: 'free', preset: activeModeId(), topic: settings.intent, free: true };
+      let count = timer.count || 0;
+      let t = end0;
+      const breakAfter = item => {
+        count += 1;
+        const long = settings.longBreak && count >= settings.longEvery;
+        if (long) count = 0;
+        const p = presetById(item.preset);
+        const min = long ? p.long : p.break;
+        rows.push({ key: `${item.id}:break`, kind: 'break', item, long, min, start: t, end: t + ms(min) });
+        t += ms(min);
+      };
+      if (timer.phase === 'focus') {
+        rows.push({ key: `${first.id}:focus`, kind: 'focus', item: first, min: mode().focus, start: end0 - duration(), end: end0, active: true });
+        breakAfter(first);
+      } else {
+        rows.push({ key: `${first.id}:break`, kind: 'break', item: first, long: timer.long, min: mode()[phaseKey()], start: end0 - duration(), end: end0, active: true });
+        if (timer.long) count = 0;
+      }
+      for (const item of cur ? plan.slice(1) : plan) {
+        const min = presetById(item.preset).focus;
+        rows.push({ key: `${item.id}:focus`, kind: 'focus', item, min, start: t, end: t + ms(min) });
+        t += ms(min);
+        breakAfter(item);
+      }
+      return rows;
+    }
+
+    /** Called right before the timer leaves a phase: keep its row visible for a moment. */
+    function retire() {
+      const row = project().find(r => r.active);
+      if (!row) return;
+      const now = Date.now();
+      ghosts.push({ ...row, active: false, past: true, end: Math.min(row.end, now), endedAt: now });
+    }
+
+    const canRemove = item => !(item.id === timer.itemId && (started() || timer.phase === 'break'));
+
+    function createRow(r) {
+      const li = document.createElement('li');
+      li.className = `plan-row ${r.kind}`;
+      li.dataset.kind = r.kind;
+      if (r.kind === 'break') {
+        li.innerHTML = '<div class="when"><span class="t1"></span><span class="t2"></span></div><div class="what"><span class="label"></span></div>';
+        return li;
+      }
+      li.innerHTML = `<div class="when"><span class="t1"></span><span class="t2"></span></div>
+        <div class="what">
+          <input class="topic" type="text" maxlength="80" placeholder="Topic" aria-label="Session topic">
+          <div class="meta"><select class="preset" aria-label="Session preset"></select><span class="len"></span></div>
+        </div>
+        <button class="icon-btn del" title="Remove session" aria-label="Remove session">${X_ICON}</button>`;
+      const select = li.querySelector('.preset');
+      for (const m of modes()) select.append(new Option(m.name, m.id));
+      const topic = li.querySelector('.topic');
+      topic.addEventListener('input', () => {
+        const item = li._row.item;
+        if (item.free || item === currentItem()) setIntent(topic.value);
+        else { item.topic = topic.value; savePlan(); }
+        syncIntent();
+      });
+      topic.addEventListener('keydown', e => { if (e.key === 'Enter') topic.blur(); });
+      select.addEventListener('change', () => setPreset(li._row.item, select.value));
+      li.querySelector('.del').addEventListener('click', () => remove(li._row.item));
+      return li;
+    }
+
+    function updateRow(li, r) {
+      li._row = r;
+      li.classList.toggle('active', !!r.active);
+      li.classList.toggle('past', !!r.past);
+      li.classList.toggle('leaving', !!r.leaving);
+      setText(li.querySelector('.t1'), clockTime(r.start));
+      setText(li.querySelector('.t2'), clockTime(r.end));
+      if (r.kind === 'break') {
+        setText(li.querySelector('.label'), `${r.long ? 'Long break' : 'Break'} · ${r.min} min`);
+        return;
+      }
+      const topic = li.querySelector('.topic');
+      const value = r.item.free ? settings.intent : r.item.topic;
+      if (document.activeElement !== topic && topic.value !== value) topic.value = value;
+      topic.readOnly = !!r.past;
+      const select = li.querySelector('.preset');
+      const presetId = r.item.free ? activeModeId() : r.item.preset;
+      if (select.value !== presetId) select.value = presetId;
+      select.disabled = !!r.past || !!r.item.free;
+      setText(li.querySelector('.len'), `${r.min} min`);
+      li.querySelector('.del').hidden = !!r.past || !!r.item.free || !canRemove(r.item);
+    }
+
+    function render() {
+      const now = Date.now();
+      ghosts = ghosts.filter(g => now - g.endedAt < GHOST_MS + 700);
+      if (panels.current() !== 'plan') return;
+      const live = project();
+      const liveKeys = new Set(live.map(r => r.key));
+      const rows = [
+        ...ghosts.filter(g => !liveKeys.has(g.key)).map(g => ({ ...g, leaving: now - g.endedAt >= GHOST_MS })),
+        ...live,
+      ];
+      const wanted = new Set(rows.map(r => r.key));
+      for (const [key, li] of rowEls) if (!wanted.has(key)) { li.remove(); rowEls.delete(key); }
+      rows.forEach((r, i) => {
+        let li = rowEls.get(r.key);
+        if (li && li.dataset.kind !== r.kind) { li.remove(); li = null; }
+        if (!li) { li = createRow(r); rowEls.set(r.key, li); }
+        updateRow(li, r);
+        if (list.children[i] !== li) list.insertBefore(li, list.children[i] || null);
+      });
+      $('planEmpty').hidden = plan.length > 0;
+      $('planClear').hidden = plan.length === 0;
+      const sessions = `${plan.length} ${plan.length === 1 ? 'session' : 'sessions'}`;
+      setText($('planSummary'), live.length ? `${sessions} · done at ${clockTime(live[live.length - 1].end)}` : 'Nothing planned yet');
+    }
+
+    function add() {
+      const item = { id: newId(), preset: activeModeId(), topic: '' };
+      plan.push(item);
+      // The first planned session takes over the focus phase that is on the clock right now.
+      if (plan.length === 1 && timer.phase === 'focus' && !timer.itemId) {
+        timer.itemId = item.id;
+        item.topic = settings.intent;
+        saveTimer();
+      }
+      savePlan();
+      render();
+      const li = rowEls.get(`${item.id}:focus`);
+      if (li) {
+        li.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        if (!item.topic) li.querySelector('.topic').focus();
+      }
+    }
+
+    function setPreset(item, id) {
+      if (item === currentItem()) {
+        const old = duration();
+        item.preset = id;
+        savePlan();
+        retime(old);
+      } else {
+        item.preset = id;
+        savePlan();
+      }
+      render();
+    }
+
+    function remove(item) {
+      const i = plan.indexOf(item);
+      if (i < 0 || !canRemove(item)) return;
+      plan.splice(i, 1);
+      savePlan();
+      if (timer.itemId === item.id) {
+        timer.itemId = plan[0]?.id || null;
+        saveTimer();
+      }
+      render();
+      lastRender = '';
+    }
+
+    function clear() {
+      if (!plan.length || !confirm('Remove all planned sessions?')) return;
+      const keep = currentItem() && (started() || timer.phase === 'break') ? [plan[0]] : [];
+      plan.splice(0, plan.length, ...keep);
+      savePlan();
+      if (!keep.length && timer.itemId) { timer.itemId = null; saveTimer(); }
+      render();
+      lastRender = '';
+    }
+
+    $('planAdd').onclick = add;
+    $('planClear').onclick = clear;
+    return { render, retire };
+  })();
+
+  /* Weekly statistics: focus time per day, Monday to Sunday. */
+  const weekStats = (() => {
+    let offset = 0; // 0 = this week, -1 = last week, …
+    const short = min => (min < 60 ? `${min}m` : `${Math.floor(min / 60)}h ${String(min % 60).padStart(2, '0')}`);
+    const dateLabel = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+
+    function weekStart() {
+      const d = new Date();
+      d.setHours(12, 0, 0, 0);
+      d.setDate(d.getDate() - ((d.getDay() + 6) % 7) + offset * 7);
+      return d;
+    }
+
+    function streak() {
+      const d = new Date();
+      if (!history[dayKey(d)]?.sessions) d.setDate(d.getDate() - 1);
+      let n = 0;
+      while (history[dayKey(d)]?.sessions) { n += 1; d.setDate(d.getDate() - 1); }
+      return n;
+    }
+
+    function render() {
+      if (panels.current() !== 'stats') return;
+      const start = weekStart();
+      const todayKey = today();
+      const days = Array.from({ length: 7 }, (_, i) => {
+        const date = new Date(start);
+        date.setDate(start.getDate() + i);
+        const key = dayKey(date);
+        return { date, key, ...(history[key] || { sessions: 0, minutes: 0 }), today: key === todayKey, future: key > todayKey };
+      });
+      const total = days.reduce((a, d) => a + d.minutes, 0);
+      const sessions = days.reduce((a, d) => a + d.sessions, 0);
+      const elapsed = offset === 0 ? days.findIndex(d => d.today) + 1 : 7;
+      const best = days.reduce((a, d) => (d.minutes > a.minutes ? d : a), days[0]);
+      const max = Math.max(60, ...days.map(d => d.minutes));
+
+      setText($('statsTitle'), offset === 0 ? 'This week' : offset === -1 ? 'Last week' : `${-offset} weeks ago`);
+      setText($('statsRange'), `${dateLabel(days[0].date)} – ${dateLabel(days[6].date)}`);
+      $('statsNext').disabled = offset >= 0;
+      setText($('statsTotal'), fmtMinutes(total));
+      setText($('statsSessions'), `${sessions} ${sessions === 1 ? 'session' : 'sessions'}`);
+
+      const chart = $('statsChart');
+      chart.setAttribute('aria-label', days.map(d => `${d.date.toLocaleDateString('en-GB', { weekday: 'long' })}: ${fmtMinutes(d.minutes)}`).join(', '));
+      chart.querySelector('.bars').innerHTML = days.map(d => {
+        const label = d.minutes && (d.today || d === best) ? `<span class="val">${short(d.minutes)}</span>` : '';
+        const h = d.minutes ? Math.max(3, (d.minutes / max) * 100) : 0;
+        const tip = `${d.date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} · ${fmtMinutes(d.minutes)} · ${d.sessions} ${d.sessions === 1 ? 'session' : 'sessions'}`;
+        return `<div class="col${d.today ? ' today' : ''}${d.future ? ' future' : ''}" tabindex="0" data-tip="${tip}">
+          <div class="bar" style="height:${h}%">${label}</div></div>`;
+      }).join('');
+      chart.querySelector('.days').innerHTML = days.map(d =>
+        `<span class="${d.today ? 'today' : ''}">${d.date.toLocaleDateString('en-GB', { weekday: 'short' })}</span>`).join('');
+
+      setText($('statsAvg'), fmtMinutes(Math.round(total / elapsed)));
+      setText($('statsBest'), best.minutes ? best.date.toLocaleDateString('en-GB', { weekday: 'long' }) : '—');
+      const st = streak();
+      setText($('statsStreak'), `${st} ${st === 1 ? 'day' : 'days'}`);
+    }
+
+    // One tooltip for all bars: hover or keyboard focus.
+    const chart = $('statsChart');
+    const tip = chart.querySelector('.tip');
+    const showTip = e => {
+      const col = e.target.closest('.col');
+      if (!col) return;
+      tip.textContent = col.dataset.tip;
+      tip.hidden = false;
+      const c = chart.getBoundingClientRect(), r = col.getBoundingClientRect();
+      const x = Math.min(Math.max(r.left + r.width / 2 - c.left, tip.offsetWidth / 2), c.width - tip.offsetWidth / 2);
+      const bar = col.querySelector('.bar').getBoundingClientRect();
+      tip.style.left = `${x}px`;
+      tip.style.top = `${Math.min(bar.top, r.bottom - 2) - c.top - 22}px`;
+    };
+    chart.addEventListener('pointerover', showTip);
+    chart.addEventListener('focusin', showTip);
+    chart.addEventListener('pointerleave', () => { tip.hidden = true; });
+    chart.addEventListener('focusout', () => { tip.hidden = true; });
+
+    $('statsPrev').onclick = () => { offset -= 1; render(); };
+    $('statsNext').onclick = () => { offset = Math.min(0, offset + 1); render(); };
+    return { render, reset: () => { offset = 0; } };
+  })();
+
   /* ---------- Settings drawer ---------- */
   function openDrawer(open) {
     document.body.classList.toggle('drawer-open', open);
@@ -584,6 +968,8 @@
   });
   bindToggle('optWake', 'wake', () => updateWakeLock());
   bindToggle('optAutoHide', 'autoHide');
+  bindToggle('optCollapsePanels', 'collapsePanels', () => applyPanelPrefs());
+  function applyPanelPrefs() { document.body.classList.toggle('collapse-panels', !!settings.collapsePanels); }
   bindToggle('optMusic', 'music');
   bindToggle('optPauseMusic', 'pauseMusic');
   bindToggle('optFade', 'fade');
@@ -815,14 +1201,16 @@
   el.start.onclick = () => (timer.running ? pause() : start());
   el.reset.onclick = reset;
   el.skip.onclick = () => advance();
+  $('planBtn').onclick = () => panels.toggle('plan');
+  $('statsBtn').onclick = () => { weekStats.reset(); panels.toggle('stats'); };
+  document.querySelectorAll('[data-close-panel]').forEach(b => { b.onclick = () => panels.close(); });
   $('themeBtn').onclick = cycleTheme;
   $('settingsBtn').onclick = () => openDrawer(true);
   $('closeDrawer').onclick = () => openDrawer(false);
   el.scrim.onclick = () => openDrawer(false);
   $('fullscreenBtn').onclick = toggleFullscreen;
 
-  el.intent.value = settings.intent;
-  el.intent.addEventListener('input', () => { settings.intent = el.intent.value; saveSettings(); });
+  el.intent.addEventListener('input', () => { setIntent(el.intent.value); schedule.render(); });
   el.intent.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === 'Escape') el.intent.blur(); });
 
   function toggleFullscreen() {
@@ -834,6 +1222,11 @@
     if (e.key === 'Escape' && picker.isOpen()) return picker.close();
     if (e.key === 'Escape' && document.body.classList.contains('drawer-open')) return openDrawer(false);
     const t = e.target;
+    if (e.key === 'Escape' && panels.current()) {
+      if (t.matches('input, select')) t.blur();
+      else panels.close();
+      return;
+    }
     if (t.matches('input, select, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
     switch (e.key.toLowerCase()) {
       case ' ': e.preventDefault(); timer.running ? pause() : start(); break;
@@ -841,6 +1234,8 @@
       case 's': advance(); break;
       case 't': cycleTheme(); break;
       case 'f': toggleFullscreen(); break;
+      case 'p': panels.toggle('plan'); break;
+      case 'w': panels.toggle('stats'); break;
       case '1': case '2': case '3': case '4': setMode(modes()[Number(e.key) - 1].id); break;
     }
   });
@@ -849,13 +1244,15 @@
   // A timer that ran out while the page was closed: move on to the next phase, but don't auto-start
   // (no surprise music hours later). A page that was merely asleep in the background catches up fully.
   if (timer.running && remainingMs() <= 0) {
-    timer = nextTimer(true);
+    step(true);
     saveTimer();
   }
 
   applyTheme();
+  applyPanelPrefs();
   renderModes();
   render();
+  panels.restore();
   updateWakeLock();
   wake();
 

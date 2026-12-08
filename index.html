@@ -46,9 +46,7 @@
   </main>
 
   <footer class="bottom">
-    <div class="stats chrome" id="stats"></div>
-    <div class="bottom-right">
-      <div class="now-playing" id="nowPlaying" hidden><span class="np-title" id="npTitle"></span><span class="np-time" id="npTime"></span></div>
+    <div class="bottom-left">
       <div class="dock chrome">
         <button class="icon-btn" id="statsBtn" title="Weekly statistics (W)" aria-label="Weekly statistics" aria-controls="statsPanel" aria-expanded="false">
           <svg viewBox="0 0 24 24"><path d="M5 20V12M12 20V5M19 20v-9"/></svg>
@@ -57,7 +55,9 @@
           <svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2.5"/><path d="M8 3v4M16 3v4M4 10h16M8 14h3M8 17h6"/></svg>
         </button>
       </div>
+      <div class="stats chrome" id="stats"></div>
     </div>
+    <div class="now-playing" id="nowPlaying" hidden><span class="np-title" id="npTitle"></span><span class="np-time" id="npTime"></span></div>
   </footer>
 
   <section class="panel" id="planPanel" aria-label="Schedule">
@@ -78,6 +78,7 @@
       <button class="btn add" id="planAdd">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add session
       </button>
+      <button class="link" id="planNow" hidden>Reset start time</button>
       <button class="link" id="planClear">Clear</button>
     </div>
   </section>
@@ -139,6 +140,7 @@
       <h3>Timer</h3>
       <label class="row"><span>Auto-start breaks</span><input type="checkbox" id="optAutoBreak"></label>
       <label class="row"><span>Auto-start focus sessions</span><input type="checkbox" id="optAutoFocus"></label>
+      <label class="row"><span>Start the schedule at its start time</span><input type="checkbox" id="optAutoPlan"></label>
       <label class="row"><span>Chime when a phase ends</span><input type="checkbox" id="optSound"></label>
       <label class="row"><span>Desktop notifications</span><input type="checkbox" id="optNotify"></label>
       <label class="row"><span>Keep screen awake</span><input type="checkbox" id="optWake"></label>
@@ -216,8 +218,8 @@
         </div>
 
         <div class="row">
-          <button class="btn" id="testFocus">Play test focus music</button>
-          <button class="btn" id="testBreak">Play test break music</button>
+          <button class="btn" id="testFocus">Play Focus Music</button>
+          <button class="btn" id="testBreak">Play Break Music</button>
         </div>
         <button class="link small" id="resetPositions">Forget saved playlist positions</button>
       </div>

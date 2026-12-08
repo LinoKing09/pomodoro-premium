@@ -282,20 +282,20 @@ select.mini { width: auto; padding: 6px 10px; }
 #spConnected > small.hint { display: block; margin: -2px 0 6px; }
 
 /* Footer dock: statistics + schedule */
-.bottom-right { display: flex; align-items: center; justify-content: flex-end; gap: 14px; min-width: 0; }
-.now-playing { max-width: 100%; }
+.bottom-left { display: flex; align-items: center; gap: 12px; min-width: 0; margin-left: -10px; }
+.now-playing { max-width: 55%; }
 .dock { display: flex; gap: 2px; flex: none; }
 .dock .icon-btn.active { background: var(--faint); color: var(--accent); }
 
 /* Floating panels (bottom right) */
 .panel {
-  position: fixed; right: 20px; bottom: 68px; z-index: 5;
+  position: fixed; left: 20px; bottom: 68px; z-index: 5;
   width: min(372px, calc(100vw - 32px)); max-height: calc(100vh - 150px);
   display: flex; flex-direction: column;
   background: var(--panel); border: 1px solid var(--border); border-radius: 18px;
   box-shadow: 0 24px 60px -24px rgba(0, 0, 0, .6);
   opacity: 0; visibility: hidden; pointer-events: none;
-  transform: translateY(18px) scale(.98); transform-origin: bottom right;
+  transform: translateY(18px) scale(.98); transform-origin: bottom left;
   transition: opacity .3s var(--ease), transform .35s var(--ease), visibility 0s linear .35s, background .8s;
 }
 body[data-panel="plan"] #planPanel,
@@ -310,8 +310,8 @@ body.collapse-panels.idle #statsPanel {
 }
 @media (min-width: 900px) {
   /* Make room so the panel never sits on top of the timer. */
-  body[data-panel] .stage { padding-right: 404px; }
-  body.collapse-panels.idle[data-panel] .stage { padding-right: 16px; }
+  body[data-panel] .stage { padding-left: 404px; }
+  body.collapse-panels.idle[data-panel] .stage { padding-left: 16px; }
 }
 .panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 16px 12px 8px 20px; }
 .panel-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
@@ -395,6 +395,19 @@ body.collapse-panels.idle #statsPanel {
 .tiles dd { margin: 4px 0 0; font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 @media (max-width: 640px) {
-  .bottom-right { width: 100%; justify-content: center; }
+  .bottom-left { justify-content: center; margin-left: 0; }
+  .now-playing { max-width: 100%; }
   .panel { right: 12px; left: 12px; width: auto; bottom: 12px; max-height: 72vh; transform-origin: bottom center; }
 }
+
+/* Planned start: editable time on the first session + countdown on the big timer */
+.when input.start-input {
+  width: 100%; margin: 0 0 1px; padding: 0; background: transparent; border: 0; border-bottom: 1px dashed var(--border);
+  border-radius: 0; color: var(--text); font: 600 13px var(--font); font-variant-numeric: tabular-nums; cursor: text;
+}
+.when input.start-input:hover { border-bottom-color: var(--muted); }
+.when input.start-input:focus { outline: none; border-bottom-style: solid; border-bottom-color: var(--accent); }
+.plan-row.scheduled input.start-input { color: var(--accent); }
+.timer.long { font-size: clamp(64px, 17vw, 250px); font-size: clamp(56px, 17cqi, 250px); }
+body.waiting .progress-fill { width: 0 !important; }
+.icon-btn:disabled { opacity: .3; cursor: default; background: transparent; }

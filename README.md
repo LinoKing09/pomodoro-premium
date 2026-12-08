@@ -15,8 +15,8 @@ A calm, full-screen Pomodoro timer meant to run on a second monitor while you st
 - Keeps switching phases while the tab is in the background; if the browser put the tab to sleep, it catches up the moment it wakes (music included)
 - Current song with its playback time in the corner
 - “What are you working on?” line and a daily session counter
-- **Schedule** (calendar icon, bottom right): plan your sessions like a timetable. Each entry is a session plus its break, with start and end times, its own topic and its own preset (Classic, Deep Work, Flow State or Custom). The timer follows the plan; the active entry is highlighted and finished ones slide out after 5 seconds
-- **Weekly statistics** (chart icon, bottom right): focus time per day, total, daily average, best day and streak, with previous weeks
+- **Schedule** (calendar icon, bottom left): plan your sessions like a timetable. Each entry is a session plus its break, with start and end times, its own topic and its own preset (Classic, Deep Work, Flow State or Custom). The timer follows the plan; the active entry is highlighted and finished ones slide out after 5 seconds. Give the schedule a start time (first row): the big timer counts down to it, then the session and its music start by themselves (can be turned off in Settings)
+- **Weekly statistics** (chart icon, bottom left): focus time per day, total, daily average, best day and streak, with previous weeks
 - Optionally hide the schedule/statistics panels together with the controls while the timer runs
 - Keyboard: `Space` start/pause · `R` reset · `S` skip · `1`–`4` modes · `P` schedule · `W` weekly statistics · `T` theme · `F` fullscreen
 

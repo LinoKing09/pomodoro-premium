@@ -18,6 +18,7 @@ A calm, full-screen Pomodoro timer meant to run on a second monitor while you st
 - **Schedule** (calendar icon, bottom left): plan your sessions like a timetable. Each entry is a session plus its break, with start and end times, its own topic and its own preset (Classic, Deep Work, Flow State or Custom). The timer follows the plan; the active entry is highlighted and finished ones slide out after 5 seconds. Every session can get its own start time (e.g. one at 16:00 after a free afternoon — the gap shows as "Free"): the big timer counts down to it, then the session and its music start by themselves (can be turned off in Settings). The last session has no break after it
 - Two minutes before a planned start the app checks that Spotify is open on a device and warns you if not; if your chosen device is offline, the music plays on another one that is online
 - **Ambient sound** without Spotify (Settings): rain, ocean waves, fireplace, brown/pink/white noise — generated in the browser, fades in and out with the timer, optionally also during breaks
+- **Installable app** (PWA): add it to your home screen / install it in Chrome or Edge — opens in its own window and works offline
 - **Mini timer** (Chrome/Edge on a computer, `M`): a small window that floats above all other windows — timer, topic, pause, +5 and skip
 - Drag sessions by their handle to reorder them (or focus the handle and use ↑ ↓)
 - **Templates** (bookmark icon in the schedule): save a schedule you repeat often — topics, presets and clock start times — and load it again with one click

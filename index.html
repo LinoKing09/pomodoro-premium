@@ -7,6 +7,12 @@
   <meta name="description" content="A calm, full-screen Pomodoro timer with Spotify playlists for focus and breaks.">
   <meta name="theme-color" content="#0a1730">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Pomodoro">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@200;300;400;500;600&display=swap" rel="stylesheet">
@@ -150,6 +156,10 @@
       <div class="seg" id="themeSeg">
         <button data-value="midnight">Midnight</button>
         <button data-value="pomodoro">Pomodoro</button>
+      </div>
+      <div class="install" id="installBox">
+        <button class="btn" id="installBtn" hidden>Install as app</button>
+        <small class="hint" id="installHint">Install it as an app: in Chrome/Edge use the install icon in the address bar; on iPhone/iPad tap Share → Add to Home Screen. Works offline, too.</small>
       </div>
     </section>
 

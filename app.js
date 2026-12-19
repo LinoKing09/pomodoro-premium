@@ -1871,6 +1871,30 @@
   })();
   $('miniBtn').onclick = () => mini.toggle();
 
+  /* ---------- Installable app (PWA) ---------- */
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+  {
+    let deferred = null;
+    const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+    if (standalone) $('installBox').hidden = true;
+    window.addEventListener('beforeinstallprompt', e => {
+      e.preventDefault();
+      deferred = e;
+      $('installBtn').hidden = false;
+      $('installHint').textContent = 'Opens in its own window without browser bars, and works offline.';
+    });
+    $('installBtn').onclick = async () => {
+      if (!deferred) return;
+      deferred.prompt();
+      await deferred.userChoice.catch(() => {});
+      deferred = null;
+      $('installBtn').hidden = true;
+    };
+    window.addEventListener('appinstalled', () => { $('installBox').hidden = true; toast('Installed — find Pomodoro with your other apps.'); });
+  }
+
   /* ---------- Boot ---------- */
   // A timer that ran out while the page was closed: move on to the next phase, but don't auto-start
   // (no surprise music hours later). A page that was merely asleep in the background catches up fully.

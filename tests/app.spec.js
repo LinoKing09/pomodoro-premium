@@ -21,6 +21,41 @@ test('themes switch', async ({ page }) => {
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'pomodoro');
 });
 
+test('background animations: up to three, swap and remove', async ({ page }) => {
+  await seed(page);
+  await page.goto('/');
+  await expect(page.locator('#bgFx')).toBeHidden();
+  await page.click('#settingsBtn');
+  for (const name of ['Aurora', 'Rain', 'Fireflies']) {
+    await page.click('#animAdd');
+    await page.locator('.cmenu-item', { hasText: name }).click();
+  }
+  await expect(page.locator('.anim-chip')).toHaveText(['Aurora', 'Rain', 'Fireflies']);
+  await expect(page.locator('#animAdd')).toBeDisabled();
+  await expect(page.locator('#animHint')).toHaveText('Three at once is the maximum.');
+  await expect(page.locator('#bgFx')).toBeVisible();
+  // Something is drawn.
+  await expect.poll(() => page.evaluate(() => {
+    const c = document.getElementById('bgFx');
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    let lit = 0;
+    for (let i = 3; i < d.length; i += 4 * 16) if (d[i]) lit++;
+    return lit;
+  })).toBeGreaterThan(100);
+  // Swap one: animations already chosen can't be picked twice.
+  await page.locator('.anim-chip .anim-name', { hasText: 'Rain' }).click();
+  await expect(page.locator('.cmenu-item:disabled')).toHaveText(['Aurora', 'Fireflies']);
+  await page.locator('.cmenu-item', { hasText: 'Snow' }).click();
+  await expect(page.locator('.anim-chip')).toHaveText(['Aurora', 'Snow', 'Fireflies']);
+  await page.reload();
+  await page.click('#settingsBtn');
+  await expect(page.locator('.anim-chip')).toHaveText(['Aurora', 'Snow', 'Fireflies']); // kept
+  for (let i = 0; i < 3; i++) await page.locator('.anim-remove').first().click();
+  await expect(page.locator('.anim-chip')).toHaveCount(0);
+  await expect(page.locator('#animStrengthRow')).toBeHidden();
+  await expect(page.locator('#bgFx')).toBeHidden({ timeout: 4000 }); // after fading out
+});
+
 for (const width of [390, 360, 320]) {
   test(`phone layout fits ${width}px without sideways scrolling`, async ({ page }) => {
     await page.setViewportSize({ width, height: 760 });

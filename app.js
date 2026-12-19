@@ -44,6 +44,8 @@
     ambient: 'off',
     ambientVolume: 40,
     ambientBreaks: false,
+    bgAnims: [], // background animations, up to three
+    bgAnimStrength: 60,
   };
 
   /* ---------- Storage ---------- */
@@ -301,8 +303,38 @@
       });
     }
 
+    /** A menu of choices under any button (no <select> behind it). */
+    function pick(btn, options, onChoose) {
+      if (openFor?._button === btn) return closeMenu();
+      const select = document.createElement('select');
+      for (const o of options) {
+        const opt = new Option(o.label, o.value, false, !!o.selected);
+        opt.disabled = !!o.disabled;
+        select.append(opt);
+      }
+      if (!options.some(o => o.selected)) select.selectedIndex = -1;
+      select._button = btn;
+      select.addEventListener('change', () => onChoose(select.value));
+      if (!btn._pickKeys) {
+        btn._pickKeys = true;
+        btn.addEventListener('keydown', e => {
+          if (!menu || openFor?._button !== btn) return;
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); highlight(active + (e.key === 'ArrowDown' ? 1 : -1)); }
+          else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); menu.querySelectorAll('.cmenu-item')[active]?.click(); }
+          else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMenu(true); }
+          else if (e.key === 'Tab') closeMenu();
+        });
+      }
+      openMenu(select);
+      // Start on the first choice that can be picked.
+      const items = [...menu.querySelectorAll('.cmenu-item')];
+      const first = Math.max(0, select.selectedIndex >= 0 ? select.selectedIndex : items.findIndex(i => !i.disabled));
+      highlight(first);
+    }
+
     return {
       enhance,
+      pick,
       closeMenu,
       confirm: (title, opts = {}) => dialog({ title, ok: 'OK', ...opts }),
       prompt: (title, opts = {}) => dialog({ title, input: { value: opts.value, placeholder: opts.placeholder }, ok: 'Save', ...opts }),
@@ -2064,6 +2096,323 @@
     else ambient.stopPreview();
   }
 
+  /* ---------- Background animations: a canvas behind everything, up to three effects at once ---------- */
+  const bgFx = (() => {
+    const MAX = 3;
+    const TYPES = [
+      ['aurora', 'Aurora'], ['stars', 'Starry sky'], ['rain', 'Rain'], ['snow', 'Snow'], ['bokeh', 'Bokeh lights'],
+      ['fireflies', 'Fireflies'], ['waves', 'Waves'], ['constellations', 'Constellations'], ['ripples', 'Ripples'],
+    ].map(([id, name]) => ({ id, name }));
+    settings.bgAnims = (Array.isArray(settings.bgAnims) ? settings.bgAnims : [])
+      .filter((id, i, all) => TYPES.some(t => t.id === id) && all.indexOf(id) === i).slice(0, MAX);
+
+    const canvas = document.createElement('canvas');
+    canvas.id = 'bgFx';
+    canvas.setAttribute('aria-hidden', 'true');
+    document.body.prepend(canvas);
+    const ctx = canvas.getContext('2d');
+    let W = 1, H = 1, dpr = 1, layers = [], raf = 0, last = 0, colours = null, coloursAt = 0;
+
+    const rnd = (a, b) => a + Math.random() * (b - a);
+    const TAU = Math.PI * 2;
+    const area = () => Math.max(0.3, Math.min(2.2, (W * H) / (1920 * 1080)));
+    const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+    function toRgb(str) {
+      str = (str || '').trim();
+      if (str.startsWith('#')) {
+        let h = str.slice(1);
+        if (h.length < 6) h = [...h.slice(0, 3)].map(c => c + c).join('');
+        const n = parseInt(h.slice(0, 6), 16);
+        return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+      }
+      const m = str.match(/[\d.]+/g);
+      return m ? m.slice(0, 3).map(Number) : [255, 255, 255];
+    }
+    function hsl([r, g, b]) {
+      r /= 255; g /= 255; b /= 255;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min, l = (max + min) / 2;
+      let h = 0;
+      if (d) h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+      return [(h * 60 + 360) % 360, d ? d / (1 - Math.abs(2 * l - 1)) : 0, l];
+    }
+    function rgb(h, s, l) {
+      const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = l - c / 2;
+      const [r, g, b] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+      return [(r + m) * 255, (g + m) * 255, (b + m) * 255];
+    }
+    // Colours come from the page (theme, focus/break, album cover), so the effects always match.
+    function readColours() {
+      const cs = getComputedStyle(document.body);
+      const [h, s] = hsl(toRgb(cs.getPropertyValue('--bg2')));
+      const sat = Math.max(0.55, Math.min(0.85, s));
+      return {
+        text: toRgb(cs.getPropertyValue('--text')),
+        vivid: [rgb(h, sat, 0.6), rgb((h + 40) % 360, sat, 0.58), rgb((h + 320) % 360, sat, 0.62)],
+        warm: [255, 214, 120],
+      };
+    }
+
+    /* Each effect: resize() when the window changes, draw(dt, t, k, C, a) every frame.
+       k = strength (0.15–1), a = the layer's fade in/out. */
+    const EFFECTS = {
+      aurora() {
+        const blobs = [0, 1, 2, 3].map(i => ({ ph: rnd(0, TAU), sx: rnd(0.05, 0.1), sy: rnd(0.04, 0.08), r: rnd(0.35, 0.55), c: i % 3 }));
+        return {
+          draw(dt, t, k, C, a) {
+            ctx.globalCompositeOperation = 'lighter';
+            for (const b of blobs) {
+              const x = W * (0.5 + 0.45 * Math.sin(t * b.sx + b.ph)), y = H * (0.45 + 0.38 * Math.cos(t * b.sy + b.ph * 1.3));
+              const r = Math.max(W, H) * b.r;
+              const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+              g.addColorStop(0, rgba(C.vivid[b.c], 0.26 * k * a));
+              g.addColorStop(1, rgba(C.vivid[b.c], 0));
+              ctx.fillStyle = g;
+              ctx.fillRect(0, 0, W, H);
+            }
+          },
+        };
+      },
+      stars() {
+        let list = [], shoot = null, wait = rnd(3, 8);
+        return {
+          resize() { list = Array.from({ length: Math.round(240 * area()) }, () => ({ x: rnd(0, W), y: rnd(0, H), r: rnd(0.4, 1.5), tw: rnd(0.4, 1.6), ph: rnd(0, TAU) })); },
+          draw(dt, t, k, C, a) {
+            const n = Math.round(list.length * (0.35 + 0.65 * k));
+            ctx.fillStyle = rgba(C.text, 1);
+            for (let i = 0; i < n; i++) {
+              const s = list[i];
+              s.x -= dt * 2.5 * s.r;
+              if (s.x < -2) s.x = W + 2;
+              ctx.globalAlpha = a * (0.25 + 0.6 * (0.5 + 0.5 * Math.sin(t * s.tw + s.ph)));
+              ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, TAU); ctx.fill();
+            }
+            ctx.globalAlpha = 1;
+            wait -= dt;
+            if (!shoot && wait <= 0) {
+              const dir = Math.random() < 0.5 ? -1 : 1;
+              shoot = { x: rnd(0.15, 0.85) * W, y: rnd(0, 0.35) * H, vx: rnd(500, 800) * dir, vy: rnd(160, 300), life: 0 };
+              wait = rnd(5, 14) / (0.4 + k);
+            }
+            if (shoot) {
+              const s = shoot, fade = Math.sin(Math.PI * Math.min(1, s.life / 0.9));
+              const g = ctx.createLinearGradient(s.x, s.y, s.x - s.vx * 0.14, s.y - s.vy * 0.14);
+              g.addColorStop(0, rgba(C.text, 0.9 * a * fade)); g.addColorStop(1, rgba(C.text, 0));
+              ctx.strokeStyle = g; ctx.lineWidth = 1.6; ctx.lineCap = 'round';
+              ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(s.x - s.vx * 0.14, s.y - s.vy * 0.14); ctx.stroke();
+              s.x += s.vx * dt; s.y += s.vy * dt; s.life += dt;
+              if (s.life > 0.9) shoot = null;
+            }
+          },
+        };
+      },
+      rain() {
+        let drops = [];
+        const wind = 0.16;
+        const drop = top => ({ x: rnd(-0.1, 1.1) * W, y: top ? rnd(-H * 0.2, 0) : rnd(0, H), len: rnd(10, 24), v: rnd(650, 950) });
+        return {
+          resize() { drops = Array.from({ length: Math.round(300 * area()) }, () => drop(false)); },
+          draw(dt, t, k, C, a) {
+            const n = Math.round(drops.length * (0.25 + 0.75 * k));
+            ctx.strokeStyle = rgba(C.text, (0.16 + 0.14 * k) * a); ctx.lineWidth = 1; ctx.lineCap = 'round';
+            ctx.beginPath();
+            for (let i = 0; i < n; i++) {
+              const d = drops[i];
+              d.y += d.v * dt; d.x -= wind * d.v * dt;
+              if (d.y > H + d.len) Object.assign(d, drop(true));
+              ctx.moveTo(d.x, d.y); ctx.lineTo(d.x + wind * d.len, d.y - d.len);
+            }
+            ctx.stroke();
+          },
+        };
+      },
+      snow() {
+        let flakes = [];
+        const flake = top => ({ x: rnd(0, W), y: top ? -5 : rnd(0, H), r: rnd(0.8, 2.8), v: rnd(18, 55), sw: rnd(0.3, 1), ph: rnd(0, TAU) });
+        return {
+          resize() { flakes = Array.from({ length: Math.round(170 * area()) }, () => flake(false)); },
+          draw(dt, t, k, C, a) {
+            const n = Math.round(flakes.length * (0.3 + 0.7 * k));
+            ctx.fillStyle = rgba(C.text, 0.6 * a);
+            ctx.beginPath();
+            for (let i = 0; i < n; i++) {
+              const f = flakes[i];
+              f.y += f.v * dt * (0.6 + f.r / 4);
+              f.x += Math.sin(t * f.sw + f.ph) * 14 * dt;
+              if (f.y > H + 5) Object.assign(f, flake(true));
+              if (f.x < -5) f.x = W + 5; else if (f.x > W + 5) f.x = -5;
+              ctx.moveTo(f.x + f.r, f.y); ctx.arc(f.x, f.y, f.r, 0, TAU);
+            }
+            ctx.fill();
+          },
+        };
+      },
+      bokeh() {
+        let lights = [];
+        const light = bottom => ({ x: rnd(0, W), y: bottom ? H + 90 : rnd(0, H), r: rnd(24, 90), v: rnd(5, 16), c: Math.floor(rnd(0, 3)), ph: rnd(0, TAU), o: rnd(0.5, 1) });
+        return {
+          resize() { lights = Array.from({ length: Math.round(22 * area()) }, () => light(false)); },
+          draw(dt, t, k, C, a) {
+            const n = Math.round(lights.length * (0.4 + 0.6 * k));
+            for (let i = 0; i < n; i++) {
+              const l = lights[i];
+              l.y -= l.v * dt; l.x += Math.sin(t * 0.2 + l.ph) * 6 * dt;
+              if (l.y < -l.r) Object.assign(l, light(true));
+              const alpha = (0.07 + 0.08 * k) * l.o * a * (0.75 + 0.25 * Math.sin(t * 0.5 + l.ph));
+              const g = ctx.createRadialGradient(l.x, l.y, 0, l.x, l.y, l.r);
+              g.addColorStop(0, rgba(C.vivid[l.c], alpha)); g.addColorStop(0.75, rgba(C.vivid[l.c], alpha * 0.8)); g.addColorStop(1, rgba(C.vivid[l.c], 0));
+              ctx.fillStyle = g;
+              ctx.beginPath(); ctx.arc(l.x, l.y, l.r, 0, TAU); ctx.fill();
+            }
+          },
+        };
+      },
+      fireflies() {
+        let flies = [];
+        return {
+          resize() { flies = Array.from({ length: Math.round(45 * area()) }, () => ({ x: rnd(0, W), y: rnd(0.2, 1) * H, vx: rnd(-10, 10), vy: rnd(-10, 10), ph: rnd(0, TAU), sp: rnd(0.6, 1.4) })); },
+          draw(dt, t, k, C, a) {
+            const n = Math.round(flies.length * (0.3 + 0.7 * k));
+            for (let i = 0; i < n; i++) {
+              const f = flies[i];
+              f.vx = Math.max(-22, Math.min(22, f.vx + rnd(-30, 30) * dt));
+              f.vy = Math.max(-22, Math.min(22, f.vy + rnd(-30, 30) * dt));
+              f.x += f.vx * dt; f.y += f.vy * dt;
+              if (f.x < -10) f.x = W + 10; else if (f.x > W + 10) f.x = -10;
+              if (f.y < -10) f.y = H + 10; else if (f.y > H + 10) f.y = -10;
+              const glow = Math.max(0, Math.sin(t * f.sp + f.ph)) ** 2 * a;
+              if (glow < 0.02) continue;
+              const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, 12);
+              g.addColorStop(0, rgba(C.warm, 0.75 * glow)); g.addColorStop(1, rgba(C.warm, 0));
+              ctx.fillStyle = g;
+              ctx.beginPath(); ctx.arc(f.x, f.y, 12, 0, TAU); ctx.fill();
+            }
+          },
+        };
+      },
+      waves() {
+        return {
+          draw(dt, t, k, C, a) {
+            for (let i = 0; i < 3; i++) {
+              const y0 = H * (0.7 + i * 0.08), amp = 16 + i * 9, f = TAU / (W * (0.55 + 0.2 * i)), sp = 0.22 + 0.08 * i;
+              ctx.fillStyle = rgba(C.vivid[i], (0.05 + 0.06 * k) * a);
+              ctx.beginPath(); ctx.moveTo(0, H);
+              for (let x = 0; x <= W + 16; x += 16) {
+                ctx.lineTo(x, y0 + Math.sin(x * f + t * sp + i * 2) * amp + Math.sin(x * f * 2.3 - t * sp * 0.7) * amp * 0.35);
+              }
+              ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
+            }
+          },
+        };
+      },
+      constellations() {
+        let nodes = [];
+        const reach = 150;
+        return {
+          resize() { nodes = Array.from({ length: Math.min(90, Math.round(55 * area())) }, () => ({ x: rnd(0, W), y: rnd(0, H), vx: rnd(-12, 12), vy: rnd(-12, 12) })); },
+          draw(dt, t, k, C, a) {
+            const n = Math.round(nodes.length * (0.4 + 0.6 * k));
+            for (let i = 0; i < n; i++) {
+              const p = nodes[i];
+              p.x += p.vx * dt; p.y += p.vy * dt;
+              if (p.x < 0 || p.x > W) p.vx *= -1;
+              if (p.y < 0 || p.y > H) p.vy *= -1;
+            }
+            ctx.lineWidth = 1;
+            for (let i = 0; i < n; i++) {
+              for (let j = i + 1; j < n; j++) {
+                const dx = nodes[i].x - nodes[j].x, dy = nodes[i].y - nodes[j].y, d = Math.hypot(dx, dy);
+                if (d > reach) continue;
+                ctx.strokeStyle = rgba(C.text, (1 - d / reach) * 0.22 * a);
+                ctx.beginPath(); ctx.moveTo(nodes[i].x, nodes[i].y); ctx.lineTo(nodes[j].x, nodes[j].y); ctx.stroke();
+              }
+            }
+            ctx.fillStyle = rgba(C.text, 0.5 * a);
+            ctx.beginPath();
+            for (let i = 0; i < n; i++) { ctx.moveTo(nodes[i].x + 1.6, nodes[i].y); ctx.arc(nodes[i].x, nodes[i].y, 1.6, 0, TAU); }
+            ctx.fill();
+          },
+        };
+      },
+      ripples() {
+        let rings = [], wait = 0.3;
+        return {
+          draw(dt, t, k, C, a) {
+            wait -= dt;
+            if (wait <= 0) {
+              rings.push({ x: rnd(0.05, 0.95) * W, y: rnd(0.05, 0.95) * H, r: 0, max: rnd(140, 280), c: Math.floor(rnd(0, 3)) });
+              wait = rnd(1.4, 3.2) / (0.4 + k);
+            }
+            ctx.lineWidth = 1.5;
+            for (const ring of rings) {
+              ring.r += 34 * dt;
+              const life = 1 - ring.r / ring.max;
+              for (const [f, o] of [[1, 1], [0.62, 0.6]]) {
+                ctx.strokeStyle = rgba(C.vivid[ring.c], life * 0.35 * o * a);
+                ctx.beginPath(); ctx.arc(ring.x, ring.y, ring.r * f, 0, TAU); ctx.stroke();
+              }
+            }
+            rings = rings.filter(r => r.r < r.max);
+          },
+        };
+      },
+    };
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      W = innerWidth; H = innerHeight;
+      canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+      for (const l of layers) l.fx.resize?.();
+    }
+
+    function frame(now) {
+      raf = requestAnimationFrame(frame);
+      if (now - last < 30) return; // about 30 frames a second is plenty and easy on the computer
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      if (!colours || now - coloursAt > 400) { colours = readColours(); coloursAt = now; }
+      const k = 0.15 + 0.85 * (settings.bgAnimStrength / 100);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, W, H);
+      for (const l of layers) {
+        l.alpha = Math.max(0, Math.min(1, l.alpha + (l.target ? 1 : -1) * dt / 1.2)); // soft fade in/out
+        ctx.save();
+        l.fx.draw(dt, now / 1000, k, colours, l.alpha);
+        ctx.restore();
+      }
+      layers = layers.filter(l => l.target || l.alpha > 0);
+      if (!layers.length) stop();
+    }
+    function stop() {
+      cancelAnimationFrame(raf);
+      raf = 0;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      canvas.hidden = true;
+    }
+
+    function sync() {
+      for (const l of layers) l.target = settings.bgAnims.includes(l.id) ? 1 : 0;
+      for (const id of settings.bgAnims) {
+        const l = layers.find(x => x.id === id);
+        if (l) continue;
+        const fx = EFFECTS[id]();
+        layers.push({ id, fx, alpha: 0, target: 1 });
+        fx.resize?.();
+      }
+      if (layers.length && !raf) {
+        canvas.hidden = false;
+        last = performance.now();
+        raf = requestAnimationFrame(frame);
+      }
+    }
+
+    addEventListener('resize', resize);
+    resize();
+    canvas.hidden = true;
+    sync();
+    return { types: TYPES, max: MAX, sync, active: () => layers.filter(l => l.target).map(l => l.id) };
+  })();
+
   function bindToggle(id, key, onChange) {
     const input = $(id);
     input.checked = !!settings[key];
@@ -2106,6 +2455,42 @@
   document.querySelectorAll('#themeSeg button').forEach(b => b.addEventListener('click', () => {
     settings.theme = b.dataset.value; saveSettings(); applyTheme();
   }));
+
+  // Background animations: "+ Animation" adds one (up to three), × removes it, a click on the name swaps it.
+  {
+    const chips = $('animChips'), add = $('animAdd');
+    const nameOf = id => bgFx.types.find(t => t.id === id)?.name || id;
+    const X = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>';
+    const change = () => { saveSettings(); renderAnims(); bgFx.sync(); };
+    function renderAnims() {
+      chips.innerHTML = '';
+      settings.bgAnims.forEach((id, i) => {
+        const chip = document.createElement('span');
+        chip.className = 'anim-chip';
+        chip.innerHTML = `<button type="button" class="anim-name" title="Swap for another animation"><i class="anim-dot" data-anim="${id}"></i><span></span></button>` +
+          `<button type="button" class="anim-remove" aria-label="Remove ${nameOf(id)}" title="Remove">${X}</button>`;
+        chip.querySelector('.anim-name span').textContent = nameOf(id);
+        const nameBtn = chip.querySelector('.anim-name');
+        nameBtn.onclick = () => ui.pick(nameBtn,
+          bgFx.types.map(t => ({ value: t.id, label: t.name, selected: t.id === id, disabled: t.id !== id && settings.bgAnims.includes(t.id) })),
+          v => { settings.bgAnims[i] = v; change(); });
+        chip.querySelector('.anim-remove').onclick = () => { settings.bgAnims.splice(i, 1); change(); };
+        chips.append(chip);
+      });
+      const full = settings.bgAnims.length >= bgFx.max;
+      add.disabled = full;
+      add.title = full ? 'Up to three animations at once' : 'Add a background animation';
+      $('animStrengthRow').hidden = !settings.bgAnims.length;
+      $('animHint').textContent = full ? 'Three at once is the maximum.' : (settings.bgAnims.length ? 'Combine up to three.' : 'Soft moving backgrounds — combine up to three.');
+    }
+    add.onclick = () => ui.pick(add,
+      bgFx.types.map(t => ({ value: t.id, label: t.name, disabled: settings.bgAnims.includes(t.id) })),
+      v => { if (settings.bgAnims.length < bgFx.max && !settings.bgAnims.includes(v)) { settings.bgAnims.push(v); change(); } });
+    const strength = $('animStrength');
+    strength.value = settings.bgAnimStrength;
+    strength.addEventListener('input', () => { settings.bgAnimStrength = Number(strength.value); saveSettings(); });
+    renderAnims();
+  }
 
   // Now playing: simple line or the card with cover, controls and queue
   function renderNpStyle() {

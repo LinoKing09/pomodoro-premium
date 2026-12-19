@@ -191,6 +191,13 @@
         <button data-value="pomodoro">Pomodoro</button>
       </div>
       <label class="row"><span>Background colour from the album cover</span><input type="checkbox" id="optCoverTint"></label>
+      <div class="field anim-field">
+        <span>Background animations</span>
+        <div class="anim-chips" id="animChips"></div>
+        <button type="button" class="btn anim-add" id="animAdd"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Animation</button>
+        <label class="row" id="animStrengthRow" hidden><span>Strength</span><input type="range" id="animStrength" min="0" max="100" step="1" aria-label="Animation strength"></label>
+        <p class="hint" id="animHint"></p>
+      </div>
       <div class="field">
         <span>Now playing (Spotify)</span>
         <div class="seg small" id="npStyleSeg">

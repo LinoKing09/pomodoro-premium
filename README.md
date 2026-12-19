@@ -43,3 +43,13 @@ Pushes are deployed by `.github/workflows/deploy.yml`. In the repository go to
 **Settings → Pages → Build and deployment → Source: GitHub Actions** once.
 
 Tip for testing: `?speed=60` makes the timer run 60× faster.
+
+## Tests
+
+End-to-end tests (Playwright) cover the timer, the schedule (gaps, reordering, templates), Spotify control with a faked API, statistics, the phone layout, the mini timer and offline mode. They run on every push; the site is only deployed when they pass.
+
+```sh
+npm ci
+npx playwright install chromium
+npm test
+```

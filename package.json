@@ -1,0 +1,12 @@
+{
+  "name": "pomodoro-premium",
+  "private": true,
+  "description": "Pomodoro timer with Spotify — static site, tests only",
+  "scripts": {
+    "serve": "python3 -m http.server 8123",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0"
+  }
+}

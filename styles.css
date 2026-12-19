@@ -123,6 +123,13 @@ input.intent::placeholder { color: var(--muted); opacity: .7; }
 input.intent:hover, input.intent:focus { border-bottom-color: var(--border); }
 
 .controls { display: flex; align-items: center; gap: 22px; margin-top: 34px; }
+.extend {
+  margin-top: 14px; padding: 6px 14px; border-radius: 999px; border: 1px solid var(--border);
+  background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer;
+  transition: color .2s, border-color .2s, opacity .5s var(--ease);
+}
+.extend:hover { color: var(--text); border-color: var(--muted); }
+.extend.off { visibility: hidden; pointer-events: none; }
 .primary {
   min-width: 168px; padding: 16px 40px; border-radius: 999px; border: 0;
   background: var(--accent); color: var(--on-accent);
@@ -347,6 +354,10 @@ body.collapse-panels.idle #statsPanel {
 .plan-row.break .t1 { font-weight: 400; color: var(--muted); font-size: 12px; }
 .plan-row.break .t2 { display: none; }
 .plan-row.break .label { font-size: 12.5px; color: var(--muted); }
+.plan-row.gap { padding-top: 5px; padding-bottom: 5px; }
+.plan-row.gap .t1 { font-weight: 400; color: var(--muted); font-size: 12px; }
+.plan-row.gap .t2 { display: none; }
+.plan-row.gap .label { font-size: 12.5px; color: var(--muted); font-style: italic; }
 .what { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .plan-row input.topic {
   width: 100%; background: transparent; border: 0; border-bottom: 1px solid transparent; border-radius: 0;

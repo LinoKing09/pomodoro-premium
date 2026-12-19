@@ -58,14 +58,15 @@
   const savePositions = () => store.set('pomo.positions', positions);
 
   /* Plan ("schedule"): sessions run in order, each one = focus + break. The first item is the current one. */
-  const plan = store.get('pomo.plan', []); // [{ id, preset, topic }]
-  // When the plan should begin (timestamp), or null = whenever Start is pressed.
-  let planStart = store.get('pomo.planStart', null);
-  const savePlanStart = () => store.set('pomo.planStart', planStart);
-  const savePlan = () => {
-    store.set('pomo.plan', plan);
-    if (!plan.length && planStart) { planStart = null; savePlanStart(); }
-  };
+  // [{ id, preset, topic, at? }] — `at`: planned start time (timestamp); without it a session follows the one before.
+  const plan = store.get('pomo.plan', []);
+  const savePlan = () => store.set('pomo.plan', plan);
+  {
+    // Older versions kept one start time for the whole plan.
+    const old = store.get('pomo.planStart', null);
+    if (old && plan[0] && !plan[0].at) { plan[0].at = old; savePlan(); }
+    try { localStorage.removeItem('pomo.planStart'); } catch {}
+  }
   const newId = () => Math.random().toString(36).slice(2, 10);
 
   /* History: focus sessions and minutes per day (YYYY-MM-DD). */
@@ -92,7 +93,7 @@
   const $ = id => document.getElementById(id);
   const el = {
     modes: $('modes'), timer: $('timer'), phase: $('phaseLabel'), fill: $('progressFill'),
-    start: $('startBtn'), reset: $('resetBtn'), skip: $('skipBtn'), intent: $('intent'),
+    start: $('startBtn'), reset: $('resetBtn'), skip: $('skipBtn'), extend: $('extendBtn'), intent: $('intent'),
     stats: $('stats'), nowPlaying: $('nowPlaying'), toast: $('toast'),
     drawer: $('drawer'), scrim: $('scrim'),
   };
@@ -105,7 +106,9 @@
   const activeModeId = () => currentItem()?.preset || settings.mode;
   const mode = () => presetById(activeModeId());
   const phaseKey = () => timer.phase === 'focus' ? 'focus' : (timer.long ? 'long' : 'break');
-  const duration = () => (mode()[phaseKey()] * 60000) / SPEED;
+  // `timer.extra`: time added with "+5 min" to the current phase.
+  const duration = () => (mode()[phaseKey()] * 60000) / SPEED + (timer.extra || 0);
+  const minutesOf = ms => Math.round((ms * SPEED) / 60000);
   const remainingMs = () => timer.running ? Math.max(0, timer.endAt - Date.now()) : (timer.remaining ?? duration());
   const started = () => timer.running || timer.remaining != null;
 
@@ -113,22 +116,27 @@
   const planNotBegun = () => plan.length > 0 && !(currentItem() && (started() || timer.phase === 'break'));
   /** Time left until the planned start while the countdown is shown, otherwise null. */
   function countdownMs() {
-    if (!settings.autoStartPlan || !planStart || !currentItem() || timer.phase !== 'focus' || started()) return null;
-    const left = planStart - Date.now();
+    const item = currentItem();
+    if (!settings.autoStartPlan || !item?.at || timer.phase !== 'focus' || started()) return null;
+    const left = item.at - Date.now();
     return left > 0 ? left : null;
   }
-  function setPlanStart(ts) {
-    planStart = ts;
-    savePlanStart();
+  function setItemStart(item, ts) {
+    if (ts) item.at = ts;
+    else delete item.at;
+    savePlan();
+    lastRender = '';
     render();
+    schedule.render();
   }
-  /** Starts the first planned session once its start time is reached (music included). */
+  /** Starts the planned session once its start time is reached (music included). */
   function checkPlannedStart() {
-    if (!planStart || !settings.autoStartPlan || !currentItem() || timer.phase !== 'focus' || started()) return;
-    const late = Date.now() - planStart;
+    const item = currentItem();
+    if (!item?.at || !settings.autoStartPlan || timer.phase !== 'focus' || started()) return;
+    const late = Date.now() - item.at;
     if (late < 0) return;
     if (late > 15 * 60000) { // e.g. the page was closed: don't start a session long after the fact
-      setPlanStart(null);
+      setItemStart(item, null);
       toast('The planned start time has passed — press Start when you are ready.', 6000);
       return;
     }
@@ -167,7 +175,8 @@
   /** `from`: when the phase began (defaults to now). `quiet`: leave Spotify alone (catch-up). */
   function start(from = Date.now(), quiet = false) {
     if (timer.running) return;
-    if (currentItem() && planStart) { planStart = null; savePlanStart(); } // the plan has begun
+    const cur = currentItem();
+    if (cur?.at) { delete cur.at; savePlan(); } // the session has begun
     timer.endAt = from + remainingMs();
     timer.remaining = null;
     timer.running = true;
@@ -192,6 +201,7 @@
     const wasRunning = timer.running;
     timer.running = false;
     timer.remaining = null;
+    delete timer.extra;
     saveTimer();
     render();
     updateWakeLock();
@@ -220,7 +230,7 @@
     let count = timer.count || 0;
     const item = currentItem();
     if (timer.phase === 'focus') {
-      if (completed) { logSession(mode().focus); count += 1; }
+      if (completed) { logSession(minutesOf(duration())); count += 1; }
       if (item && plan.length === 1) {
         // Last planned session: no break after it, the schedule is done.
         plan.shift();
@@ -238,6 +248,18 @@
     return !!item && plan.length === 0;
   }
 
+  /** "+5 min": makes the current phase longer (the schedule moves along). */
+  function extend(min = 5) {
+    if (!started()) return;
+    const add = (min * 60000) / SPEED;
+    timer.extra = (timer.extra || 0) + add;
+    if (timer.running) timer.endAt += add;
+    else timer.remaining += add;
+    saveTimer();
+    render();
+    toast(`+${min} min — ${timer.phase === 'focus' ? 'focus' : 'break'} now ends at ${clockTime(Date.now() + remainingMs())}`);
+  }
+
   /** Skip to the next phase by hand. */
   function advance() {
     if (countdownMs() != null) return;
@@ -245,7 +267,7 @@
     music.leave(timer.phase);
     const planDone = step(false);
     saveTimer();
-    if (wasRunning && !planDone) start();
+    if (wasRunning && !planDone && countdownMs() == null) start();
     else { render(); updateWakeLock(); music.pause(); }
     if (planDone) toast('Schedule complete. Nice work!');
   }
@@ -266,8 +288,9 @@
       planDone = step(true);
       if (planDone) break;
       const auto = timer.phase === 'break' ? settings.autoBreak : settings.autoFocus;
-      const tooEarly = timer.phase === 'focus' && currentItem() && planStart > Date.now();
-      if (auto && !tooEarly) start(endedAt, true);
+      const at = timer.phase === 'focus' ? currentItem()?.at : null;
+      // A session with its own start time waits for it (the countdown shows meanwhile).
+      if (auto && !(at > Date.now())) start(at ? Math.max(endedAt, at) : endedAt, true);
     }
     saveTimer();
     render();
@@ -337,7 +360,7 @@
     const wait = countdownMs();
     const ms = wait ?? remainingMs();
     const text = wait != null ? formatLong(wait) : format(ms);
-    const phaseName = wait != null ? `Starts ${startLabel(planStart)}`
+    const phaseName = wait != null ? `Starts ${startLabel(currentItem().at)}`
       : timer.phase === 'focus' ? 'Focus' : (timer.long ? 'Long break' : 'Break');
     const key = `${text}|${phaseName}|${timer.running}|${timer.count}|${settings.longBreak}|${settings.longEvery}|${activeModeId()}|${timer.itemId}|${duration()}`;
     if (key === lastRender) return;
@@ -352,6 +375,7 @@
     el.fill.style.width = wait != null ? '0%' : `${(1 - ms / duration()) * 100}%`;
     el.start.textContent = wait != null ? 'Start now' : timer.running ? 'Pause' : (timer.remaining != null ? 'Resume' : 'Start');
     el.skip.disabled = el.reset.disabled = wait != null;
+    el.extend.classList.toggle('off', !started());
     document.title = wait != null ? `Starts in ${text}` : started() ? `${text} · ${phaseName}` : 'Pomodoro';
     // Screen wake lock + keep-alive while the timer runs or counts down to the planned start.
     const active = timer.running || wait != null;
@@ -758,7 +782,7 @@
       const cur = currentItem();
       let end0 = timer.running ? timer.endAt : now + remainingMs();
       // The first session waits for the planned start time.
-      if (cur && timer.phase === 'focus' && !started() && planStart > now) end0 += planStart - now;
+      if (cur && timer.phase === 'focus' && !started() && cur.at > now) end0 += cur.at - now;
       const first = cur || { id: 'free', preset: activeModeId(), topic: settings.intent, free: true };
       let count = timer.count || 0;
       let t = end0;
@@ -772,14 +796,18 @@
         t += ms(min);
       };
       if (timer.phase === 'focus') {
-        rows.push({ key: `${first.id}:focus`, kind: 'focus', item: first, min: mode().focus, start: end0 - duration(), end: end0, active: true });
+        rows.push({ key: `${first.id}:focus`, kind: 'focus', item: first, min: minutesOf(duration()), start: end0 - duration(), end: end0, active: true });
         if (first !== plan[plan.length - 1]) breakAfter(first); // no break after the last session
       } else {
-        rows.push({ key: `${first.id}:break`, kind: 'break', item: first, long: timer.long, min: mode()[phaseKey()], start: end0 - duration(), end: end0, active: true });
+        rows.push({ key: `${first.id}:break`, kind: 'break', item: first, long: timer.long, min: minutesOf(duration()), start: end0 - duration(), end: end0, active: true });
         if (timer.long) count = 0;
       }
       for (const item of cur ? plan.slice(1) : plan) {
-        if (!cur && item === plan[0] && planStart) t = Math.max(t, planStart);
+        // A session with its own start time leaves a free gap before it.
+        if (item.at > t) {
+          if (rows.length) rows.push({ key: `${item.id}:gap`, kind: 'gap', item, min: minutesOf(item.at - t), start: t, end: item.at });
+          t = item.at;
+        }
         const min = presetById(item.preset).focus;
         rows.push({ key: `${item.id}:focus`, kind: 'focus', item, min, start: t, end: t + ms(min) });
         t += ms(min);
@@ -802,7 +830,7 @@
       const li = document.createElement('li');
       li.className = `plan-row ${r.kind}`;
       li.dataset.kind = r.kind;
-      if (r.kind === 'break') {
+      if (r.kind !== 'focus') {
         li.innerHTML = '<div class="when"><span class="t1"></span><span class="t2"></span></div><div class="what"><span class="label"></span></div>';
         return li;
       }
@@ -825,7 +853,7 @@
       select.addEventListener('change', () => setPreset(li._row.item, select.value));
       li.querySelector('.del').addEventListener('click', () => remove(li._row.item));
       const startInput = li.querySelector('.start-input');
-      startInput.addEventListener('change', () => changeStart(startInput.value));
+      startInput.addEventListener('change', () => changeStart(li._row.item, startInput.value));
       startInput.addEventListener('keydown', e => { if (e.key === 'Enter') startInput.blur(); });
       return li;
     }
@@ -837,6 +865,10 @@
       li.classList.toggle('leaving', !!r.leaving);
       setText(li.querySelector('.t1'), clockTime(r.start));
       setText(li.querySelector('.t2'), clockTime(r.end));
+      if (r.kind === 'gap') {
+        setText(li.querySelector(".label"), `Free · ${r.min >= 60 && r.min % 60 === 0 ? `${r.min / 60} h` : fmtMinutes(r.min)}`);
+        return;
+      }
       if (r.kind === 'break') {
         setText(li.querySelector('.label'), `${r.long ? 'Long break' : 'Break'} · ${r.min} min`);
         return;
@@ -851,12 +883,12 @@
       select.disabled = !!r.past || !!r.item.free;
       setText(li.querySelector('.len'), `${r.min} min`);
       li.querySelector('.del').hidden = !!r.past || !!r.item.free || !canRemove(r.item);
-      // The start time of the first session can be edited until the plan begins.
-      const editable = !r.past && r.item === plan[0] && planNotBegun();
+      // Every upcoming session can get its own start time (e.g. 16:00 after a free afternoon).
+      const editable = !r.past && !r.item.free && !(r.item === currentItem() && (started() || timer.phase === 'break'));
       const startInput = li.querySelector('.start-input');
       startInput.hidden = !editable;
       li.querySelector('.t1').hidden = editable;
-      li.classList.toggle('scheduled', editable && planStart > Date.now());
+      li.classList.toggle('scheduled', editable && r.item.at > Date.now());
       if (editable && document.activeElement !== startInput) {
         const d = new Date(r.start);
         const value = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -864,8 +896,8 @@
       }
     }
 
-    function changeStart(value) {
-      if (!value.trim()) return setPlanStart(null);
+    function changeStart(item, value) {
+      if (!value.trim()) return setItemStart(item, null);
       // Accepts 14:30, 14.30, 1430, 930, 9
       const match = value.trim().match(/^(\d{1,2})(?:[:.h ]?(\d{2}))?$/);
       const h = match ? Number(match[1]) : NaN, m = match ? Number(match[2] || 0) : NaN;
@@ -873,12 +905,12 @@
       const d = new Date();
       d.setHours(h, m, 0, 0);
       if (d.getTime() < Date.now() - 60000) d.setDate(d.getDate() + 1); // a time that has passed means tomorrow
-      if (d.getTime() <= Date.now()) return setPlanStart(null);
-      setPlanStart(d.getTime());
-      render();
+      if (d.getTime() <= Date.now()) return setItemStart(item, null);
+      setItemStart(item, d.getTime());
+      const first = item === plan[0];
       toast(settings.autoStartPlan
-        ? `Starts ${startLabel(planStart)} — the timer and music start by themselves.`
-        : `Planned to start ${startLabel(planStart)}.`);
+        ? `${first ? 'Starts' : 'This session starts'} ${startLabel(item.at)} — the timer and music start by themselves.`
+        : `Planned to start ${startLabel(item.at)}.`);
     }
 
     function render() {
@@ -903,9 +935,9 @@
       $('planEmpty').hidden = plan.length > 0;
       $('planClear').hidden = plan.length === 0;
       const sessions = `${plan.length} ${plan.length === 1 ? 'session' : 'sessions'}`;
-      const starts = planStart > now && planNotBegun() ? `Starts ${startLabel(planStart)} · ` : '';
+      const starts = plan[0]?.at > now && planNotBegun() ? `Starts ${startLabel(plan[0].at)} · ` : '';
       setText($('planSummary'), live.length ? `${starts}${sessions} · done at ${clockTime(live[live.length - 1].end)}` : 'Nothing planned yet');
-      $('planNow').hidden = !(planStart && planNotBegun());
+      $('planNow').hidden = !plan.some(item => item.at);
     }
 
     function add() {
@@ -963,7 +995,12 @@
     }
 
     $('planAdd').onclick = add;
-    $('planNow').onclick = () => { setPlanStart(null); render(); };
+    $('planNow').onclick = () => {
+      for (const item of plan) delete item.at;
+      savePlan();
+      render();
+      lastRender = '';
+    };
     $('planClear').onclick = clear;
     return { render, retire };
   })();
@@ -1315,6 +1352,7 @@
   el.start.onclick = () => (timer.running ? pause() : start());
   el.reset.onclick = reset;
   el.skip.onclick = () => advance();
+  el.extend.onclick = () => extend();
   $('planBtn').onclick = () => panels.toggle('plan');
   $('statsBtn').onclick = () => { weekStats.reset(); panels.toggle('stats'); };
   document.querySelectorAll('[data-close-panel]').forEach(b => { b.onclick = () => panels.close(); });
@@ -1346,6 +1384,7 @@
       case ' ': e.preventDefault(); timer.running ? pause() : start(); break;
       case 'r': reset(); break;
       case 's': advance(); break;
+      case 'e': extend(); break;
       case 't': cycleTheme(); break;
       case 'f': toggleFullscreen(); break;
       case 'p': panels.toggle('plan'); break;

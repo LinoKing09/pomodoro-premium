@@ -43,6 +43,7 @@
         <svg viewBox="0 0 24 24"><path d="M6 5l9 7-9 7zM18 5v14"/></svg>
       </button>
     </div>
+    <button class="extend chrome" id="extendBtn" title="Add 5 minutes to this phase (E)">+5 min</button>
   </main>
 
   <footer class="bottom">
@@ -78,7 +79,7 @@
       <button class="btn add" id="planAdd">
         <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add session
       </button>
-      <button class="link" id="planNow" hidden>Reset start time</button>
+      <button class="link" id="planNow" hidden>Reset start times</button>
       <button class="link" id="planClear">Clear</button>
     </div>
   </section>
@@ -140,7 +141,7 @@
       <h3>Timer</h3>
       <label class="row"><span>Auto-start breaks</span><input type="checkbox" id="optAutoBreak"></label>
       <label class="row"><span>Auto-start focus sessions</span><input type="checkbox" id="optAutoFocus"></label>
-      <label class="row"><span>Start the schedule at its start time</span><input type="checkbox" id="optAutoPlan"></label>
+      <label class="row"><span>Start planned sessions at their start time</span><input type="checkbox" id="optAutoPlan"></label>
       <label class="row"><span>Chime when a phase ends</span><input type="checkbox" id="optSound"></label>
       <label class="row"><span>Desktop notifications</span><input type="checkbox" id="optNotify"></label>
       <label class="row"><span>Keep screen awake</span><input type="checkbox" id="optWake"></label>
@@ -231,6 +232,7 @@
         <li><kbd>Space</kbd> Start / pause</li>
         <li><kbd>R</kbd> Reset</li>
         <li><kbd>S</kbd> Skip phase</li>
+        <li><kbd>E</kbd> +5 minutes</li>
         <li><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><kbd>4</kbd> Switch mode</li>
         <li><kbd>P</kbd> Schedule</li>
         <li><kbd>W</kbd> Weekly statistics</li>

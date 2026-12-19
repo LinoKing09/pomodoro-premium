@@ -176,6 +176,15 @@
     </section>
 
     <section>
+      <h3>Ambient sound</h3>
+      <p class="hint">Background sound without Spotify — made right in the browser, so it also works offline.</p>
+      <label class="row"><span>Sound</span><select id="ambientSelect" class="mini"></select></label>
+      <label class="row"><span>Volume</span><input type="range" id="ambientVolume" min="0" max="100" step="1"></label>
+      <label class="row"><span>Also during breaks</span><input type="checkbox" id="optAmbientBreaks"></label>
+      <button class="btn" id="ambientPreview">Preview</button>
+    </section>
+
+    <section>
       <h3>Spotify</h3>
 
       <div id="spSetup" hidden>

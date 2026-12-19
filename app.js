@@ -35,6 +35,9 @@
     deviceId: '',
     playlists: { focus: null, break: null },
     order: { focus: 'shuffle', break: 'continuous' },
+    ambient: 'off',
+    ambientVolume: 40,
+    ambientBreaks: false,
   };
 
   /* ---------- Storage ---------- */
@@ -358,7 +361,8 @@
   let lastRender = '';
   let lastModes = '';
   let lastActive = null;
-  let afterRender = () => {}; // set by the mini timer
+  const renderHooks = []; // mini timer, ambient sound
+  const afterRender = () => renderHooks.forEach(fn => fn());
   function render() {
     const wait = countdownMs();
     const ms = wait ?? remainingMs();
@@ -1334,6 +1338,7 @@
     document.body.classList.toggle('drawer-open', open);
     el.drawer.setAttribute('aria-hidden', String(!open));
     if (open) { wake(); refreshSpotifyUI(); }
+    else ambient.stopPreview();
   }
 
   function bindToggle(id, key, onChange) {
@@ -1634,6 +1639,161 @@
     }
   });
 
+  /* ---------- Ambient sound: rain, waves, noise … generated with Web Audio (no files, works offline) ---------- */
+  const ambient = (() => {
+    const SOUNDS = { off: 'Off', rain: 'Rain', ocean: 'Ocean waves', fire: 'Fireplace', brown: 'Brown noise', pink: 'Pink noise', white: 'White noise' };
+    const buffers = {};
+    let master = null, current = null, stopTimer = null, preview = false;
+
+    const context = () => (audioCtx = audioCtx || new AudioContext());
+
+    /** A few seconds of noise whose end blends into its start, so it loops without a click. */
+    function noise(kind, seconds = 8) {
+      const key = `${kind}:${seconds}`;
+      if (buffers[key]) return buffers[key];
+      const ctx = context(), rate = ctx.sampleRate, n = Math.floor(seconds * rate), fade = Math.floor(rate * 0.5);
+      const raw = new Float32Array(n + fade);
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, last = 0;
+      for (let i = 0; i < raw.length; i++) {
+        const w = Math.random() * 2 - 1;
+        if (kind === 'white') raw[i] = w * 0.35;
+        else if (kind === 'brown') { last = (last + 0.02 * w) / 1.02; raw[i] = last * 3.2; }
+        else { // pink (Paul Kellet's filter)
+          b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.969 * b2 + w * 0.153852;
+          b3 = 0.8665 * b3 + w * 0.3104856; b4 = 0.55 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.016898;
+          raw[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.1; b6 = w * 0.115926;
+        }
+      }
+      for (let i = 0; i < fade; i++) raw[i] = raw[i] * (i / fade) + raw[n + i] * (1 - i / fade);
+      const buf = ctx.createBuffer(1, n, rate);
+      buf.copyToChannel(raw.subarray(0, n), 0);
+      return (buffers[key] = buf);
+    }
+
+    /** Short decaying bursts at random moments: rain drops or crackling wood. */
+    function bursts(key, { perSecond, minMs, maxMs, minAmp, maxAmp, seconds = 8 }) {
+      if (buffers[key]) return buffers[key];
+      const ctx = context(), rate = ctx.sampleRate, n = Math.floor(seconds * rate);
+      const data = new Float32Array(n);
+      const count = Math.floor(perSecond * seconds);
+      for (let d = 0; d < count; d++) {
+        const start = Math.floor(Math.random() * n);
+        const len = Math.floor(rate * (minMs + Math.random() * (maxMs - minMs)) / 1000);
+        const amp = minAmp + Math.random() ** 3 * (maxAmp - minAmp);
+        for (let k = 0; k < len; k++) data[(start + k) % n] += amp * (Math.random() * 2 - 1) * Math.exp(-6 * k / len);
+      }
+      const buf = ctx.createBuffer(1, n, rate);
+      buf.copyToChannel(data, 0);
+      return (buffers[key] = buf);
+    }
+
+    function build(id) {
+      const ctx = context();
+      const out = ctx.createGain();
+      const nodes = [];
+      const loop = (buffer, ...chain) => {
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+        src.loopEnd = buffer.duration;
+        src.start(ctx.currentTime, Math.random() * buffer.duration);
+        let node = src;
+        for (const next of chain) { node.connect(next); node = next; }
+        node.connect(out);
+        nodes.push(src);
+        return src;
+      };
+      const filter = (type, freq, q = 0.7) => { const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q; return f; };
+      const gain = v => { const g = ctx.createGain(); g.gain.value = v; return g; };
+      const lfo = (hz, depth, param) => {
+        const o = ctx.createOscillator(); o.frequency.value = hz;
+        const g = gain(depth); o.connect(g).connect(param); o.start(); nodes.push(o);
+      };
+      if (id === 'rain') {
+        loop(noise('pink'), filter('highpass', 400), filter('lowpass', 6500), gain(0.55));
+        loop(bursts('drops', { perSecond: 380, minMs: 3, maxMs: 14, minAmp: 0.02, maxAmp: 0.32 }), filter('bandpass', 2600, 0.6), gain(0.6));
+        loop(noise('brown', 9), filter('lowpass', 250), gain(0.35));
+      } else if (id === 'ocean') {
+        const lp = filter('lowpass', 500);
+        const swell = gain(0.45);
+        loop(noise('brown', 10), lp, swell);
+        lfo(1 / 9, 380, lp.frequency);
+        lfo(1 / 9, 0.35, swell.gain);
+        const foamLevel = gain(0.08);
+        loop(noise('pink', 7), filter('highpass', 1200), foamLevel);
+        lfo(1 / 9, 0.07, foamLevel.gain);
+      } else if (id === 'fire') {
+        loop(noise('brown', 9), filter('lowpass', 380), gain(0.75));
+        loop(bursts('crackle', { perSecond: 14, minMs: 1, maxMs: 6, minAmp: 0.1, maxAmp: 0.9 }), filter('highpass', 1400), gain(0.5));
+        loop(bursts('pops', { perSecond: 2.5, minMs: 8, maxMs: 30, minAmp: 0.2, maxAmp: 0.8, seconds: 11 }), filter('bandpass', 900, 0.8), gain(0.35));
+      } else {
+        loop(noise(id), gain(id === 'white' ? 0.5 : 0.8));
+      }
+      return { id, out, stop: () => nodes.forEach(n => { try { n.stop(); } catch {} }) };
+    }
+
+    const level = () => ((settings.ambientVolume / 100) ** 1.6) * 0.9;
+
+    function play(id) {
+      const ctx = context();
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      clearTimeout(stopTimer);
+      if (!master) { master = ctx.createGain(); master.gain.value = 0; master.connect(ctx.destination); }
+      if (current && current.id !== id) { current.stop(); current.out.disconnect(); current = null; }
+      if (!current) { current = build(id); current.out.connect(master); }
+      master.gain.cancelScheduledValues(ctx.currentTime);
+      master.gain.setTargetAtTime(level(), ctx.currentTime, 0.6); // ~2 s fade in
+    }
+
+    function stop() {
+      if (!current || !master) return;
+      const ctx = context();
+      master.gain.cancelScheduledValues(ctx.currentTime);
+      master.gain.setTargetAtTime(0, ctx.currentTime, 0.4);
+      clearTimeout(stopTimer);
+      stopTimer = setTimeout(() => {
+        if (!current) return;
+        current.stop(); current.out.disconnect(); current = null;
+      }, 2500);
+    }
+
+    /** Plays while the timer runs in a phase that should have sound. */
+    function sync() {
+      if (timer.running) preview = false; // from now on the sound follows the timer
+      const id = settings.ambient;
+      const phaseOk = timer.phase === 'focus' || settings.ambientBreaks;
+      const want = id && id !== 'off' && (preview || (timer.running && phaseOk));
+      try { want ? play(id) : stop(); } catch {}
+      $('ambientPreview').textContent = preview ? 'Stop preview' : 'Preview';
+    }
+
+    const select = $('ambientSelect');
+    for (const [id, name] of Object.entries(SOUNDS)) select.append(new Option(name, id));
+    select.value = SOUNDS[settings.ambient] ? settings.ambient : 'off';
+    select.onchange = () => {
+      settings.ambient = select.value;
+      saveSettings();
+      if (select.value !== 'off' && !timer.running) preview = true; // let people hear what they picked
+      if (select.value === 'off') preview = false;
+      sync();
+    };
+    const vol = $('ambientVolume');
+    vol.value = settings.ambientVolume;
+    vol.oninput = () => {
+      settings.ambientVolume = Number(vol.value);
+      saveSettings();
+      if (master && current) master.gain.setTargetAtTime(level(), context().currentTime, 0.05);
+    };
+    $('ambientPreview').onclick = () => {
+      if (settings.ambient === 'off') { settings.ambient = 'rain'; select.value = 'rain'; saveSettings(); }
+      preview = !preview;
+      sync();
+    };
+    renderHooks.push(sync);
+    return { sync, stopPreview: () => { if (preview) { preview = false; sync(); } } };
+  })();
+  bindToggle('optAmbientBreaks', 'ambientBreaks', () => ambient.sync());
+
   /* ---------- Mini timer: a small always-on-top window (Document Picture-in-Picture) ---------- */
   const mini = (() => {
     const btn = $('miniBtn');
@@ -1706,7 +1866,7 @@
       doc.title = el.timer.textContent;
     }
 
-    afterRender = update;
+    renderHooks.push(update);
     return { toggle, update };
   })();
   $('miniBtn').onclick = () => mini.toggle();

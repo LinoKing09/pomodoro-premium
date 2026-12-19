@@ -212,7 +212,7 @@
       <label class="row"><span>Hide controls while running</span><input type="checkbox" id="optAutoHide"></label>
       <label class="row"><span>Also hide schedule &amp; statistics</span><input type="checkbox" id="optCollapsePanels"></label>
       <label class="row"><span>Long break</span><input type="checkbox" id="optLongBreak"></label>
-      <label class="row"><span>Long break after</span><select id="longEvery" class="mini"></select></label>
+      <div class="row"><span>Long break after</span><select id="longEvery" class="mini" aria-label="Long break after"></select></div>
       <div class="field">
         <span>Custom mode (minutes)</span>
         <div class="nums">
@@ -226,7 +226,7 @@
     <section>
       <h3>Ambient sound</h3>
       <p class="hint">Background sound without Spotify — made right in the browser, so it also works offline.</p>
-      <label class="row"><span>Sound</span><select id="ambientSelect" class="mini"></select></label>
+      <div class="row"><span>Sound</span><select id="ambientSelect" class="mini" aria-label="Ambient sound"></select></div>
       <label class="row"><span>Volume</span><input type="range" id="ambientVolume" min="0" max="100" step="1"></label>
       <label class="row"><span>Also during breaks</span><input type="checkbox" id="optAmbientBreaks"></label>
       <button class="btn" id="ambientPreview">Preview</button>
@@ -273,7 +273,7 @@
         <label class="field">
           <span>Playback device</span>
           <div class="inline">
-            <select id="deviceSelect"></select>
+            <select id="deviceSelect" aria-label="Playback device"></select>
             <button class="icon-btn" id="refreshDevices" title="Refresh devices" aria-label="Refresh devices">
               <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v4h-4"/></svg>
             </button>

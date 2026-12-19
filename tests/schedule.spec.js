@@ -96,7 +96,6 @@ test.describe('Schedule', () => {
 
   test('templates can be saved and loaded', async ({ page }) => {
     await seed(page);
-    page.on('dialog', d => (d.type() === 'prompt' ? d.accept('Exam prep') : d.accept()));
     await page.goto('/');
     await addSessions(page, 'Math', 'Physics');
     await page.locator('#planList .start-input').nth(1).fill('15:00');
@@ -104,11 +103,17 @@ test.describe('Schedule', () => {
     await page.click('#tplBtn');
     await expect(page.locator('#tplEmpty')).toBeVisible();
     await page.click('#tplSave');
+    await expect(page.locator('.dialog h3')).toHaveText('Save as template');
+    await page.fill('.dialog-input', 'Exam prep');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.dialog')).toHaveCount(0);
     await expect(page.locator('#tplList li')).toHaveCount(1);
     await expect(page.locator('#tplList small')).toHaveText('2 sessions · 55 min · Math, Physics');
 
     await page.keyboard.press('Escape');
     await page.click('#planClear');
+    await expect(page.locator('.dialog h3')).toHaveText('Clear the schedule?');
+    await page.click('.dialog-ok');
     await expect(page.locator('#planEmpty')).toBeVisible();
 
     await page.click('#tplBtn');
@@ -121,5 +126,63 @@ test.describe('Schedule', () => {
     await page.reload();
     await page.click('#tplBtn');
     await expect(page.locator('#tplList strong')).toHaveText('Exam prep');
+  });
+});
+
+test.describe('Menus and dialogs', () => {
+  test.beforeEach(async ({ page }) => {
+    await clockAt(page, 13);
+  });
+
+  test('dropdowns are app-styled and drive the settings', async ({ page }) => {
+    await seed(page);
+    await page.goto('/');
+    expect(await page.locator('select:visible').count()).toBe(0); // no browser menus
+    await addSessions(page, 'Math', 'Chemistry');
+    const preset = page.locator('#planList .plan-row.focus .cselect.preset').nth(1);
+    await expect(preset).toHaveText('Classic');
+    await preset.click();
+    await expect(page.locator('.cmenu-item')).toHaveText(['Classic', 'Deep Work', 'Flow State', 'Custom']);
+    await page.locator('.cmenu-item', { hasText: 'Deep Work' }).click();
+    await expect(preset).toHaveText('Deep Work');
+    await expect(page.locator('#planSummary')).toHaveText('2 sessions · done at 14:20');
+
+    // keyboard: open with Enter, move with arrows, pick with Enter, Escape closes
+    await page.click('#settingsBtn');
+    const longEvery = page.locator('.cselect.mini').first();
+    await expect(longEvery).toHaveText('4 sessions');
+    await longEvery.focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(longEvery).toHaveText('5 sessions');
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('pomo.settings')).longEvery)).toBe(5);
+    await longEvery.click();
+    await expect(page.locator('.cmenu')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.cmenu')).toHaveCount(0);
+    await expect(page.locator('body')).toHaveClass(/drawer-open/); // Escape only closed the menu
+  });
+
+  test('confirmations can be cancelled', async ({ page }) => {
+    await seed(page);
+    await page.goto('/');
+    // Without a schedule, switching modes while the timer runs asks first
+    await page.click('#startBtn');
+    await page.click('#modes button:has-text("Deep Work")');
+    await expect(page.locator('.dialog h3')).toHaveText('Switch mode?');
+    await page.click('.dialog-cancel');
+    await expect(page.locator('#startBtn')).toHaveText('Pause');
+    await expect(page.locator('#timer')).toHaveText('25:00');
+    await page.click('#modes button:has-text("Deep Work")');
+    await page.click('.dialog-ok');
+    await expect(page.locator('#timer')).toHaveText('50:00');
+
+    await addSessions(page, 'Math');
+    await page.click('#planClear');
+    await expect(page.locator('.dialog-ok')).toHaveText('Clear');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.dialog-back')).toHaveCount(0);
+    expect(await topics(page)).toEqual(['Math']);
   });
 });

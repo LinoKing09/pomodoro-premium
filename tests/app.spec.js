@@ -37,7 +37,9 @@ test('ambient sound preview follows the settings', async ({ page }) => {
   await seed(page);
   await page.goto('/');
   await page.click('#settingsBtn');
-  await page.selectOption('#ambientSelect', 'rain');
+  await page.locator('#ambientSelect + .cselect').click();
+  await page.locator('.cmenu-item', { hasText: 'Rain' }).click();
+  await expect(page.locator('#ambientSelect + .cselect')).toHaveText('Rain');
   await expect(page.locator('#ambientPreview')).toHaveText('Stop preview');
   await page.click('#ambientPreview');
   await expect(page.locator('#ambientPreview')).toHaveText('Preview');

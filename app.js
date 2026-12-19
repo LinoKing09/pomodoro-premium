@@ -100,6 +100,203 @@
 
   /* ---------- DOM ---------- */
   const $ = id => document.getElementById(id);
+
+  /* ---------- Own dropdowns and dialogs (instead of the browser's) ---------- */
+  const ui = (() => {
+    const CHEVRON = '<svg class="chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>';
+    const CHECK = '<svg class="tick" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+    const valueProp = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+    const indexProp = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'selectedIndex');
+    let menu = null, openFor = null, active = -1;
+
+    function closeMenu(focusButton = false) {
+      if (!menu) return;
+      menu.remove();
+      menu = null;
+      const btn = openFor?._button;
+      btn?.setAttribute('aria-expanded', 'false');
+      btn?.classList.remove('open');
+      if (focusButton) btn?.focus();
+      openFor = null;
+    }
+
+    function highlight(i) {
+      const items = [...menu.querySelectorAll('.cmenu-item')];
+      if (!items.length) return;
+      active = (i + items.length) % items.length;
+      items.forEach((it, n) => it.classList.toggle('active', n === active));
+      // Scroll inside the menu only (scrollIntoView could scroll the page and close the menu).
+      const it = items[active];
+      if (it.offsetTop < menu.scrollTop) menu.scrollTop = it.offsetTop;
+      else if (it.offsetTop + it.offsetHeight > menu.scrollTop + menu.clientHeight) menu.scrollTop = it.offsetTop + it.offsetHeight - menu.clientHeight;
+    }
+
+    function choose(select, value) {
+      closeMenu(true);
+      if (select.value === value) return;
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    function openMenu(select) {
+      if (openFor === select) return closeMenu();
+      closeMenu();
+      const btn = select._button;
+      menu = document.createElement('div');
+      menu.className = 'cmenu';
+      menu.setAttribute('role', 'listbox');
+      [...select.options].forEach((opt, i) => {
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'cmenu-item';
+        item.setAttribute('role', 'option');
+        item.setAttribute('aria-selected', String(opt.selected));
+        item.innerHTML = `<span></span>${CHECK}`;
+        item.firstChild.textContent = opt.textContent;
+        item.disabled = opt.disabled;
+        item.addEventListener('click', () => choose(select, opt.value));
+        item.addEventListener('pointermove', () => highlight(i));
+        menu.append(item);
+      });
+      document.body.append(menu);
+      openFor = select;
+      place();
+      btn.setAttribute('aria-expanded', 'true');
+      btn.classList.add('open');
+      highlight(Math.max(0, select.selectedIndex));
+    }
+
+    /** Below the button, or above it when there is no room; never wider than the screen. */
+    function place() {
+      const r = openFor._button.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > innerHeight || !r.width) return closeMenu(); // the button scrolled away
+      menu.style.minWidth = `${Math.min(r.width, innerWidth - 16)}px`;
+      const h = Math.min(menu.scrollHeight, 320);
+      const below = innerHeight - r.bottom - 8;
+      const top = below >= h || below >= r.top ? r.bottom + 6 : Math.max(8, r.top - h - 6);
+      menu.style.top = `${top}px`;
+      const left = r.left + r.width / 2 > innerWidth / 2 ? r.right - menu.offsetWidth : r.left; // right-hand buttons: align right edges
+      menu.style.left = `${Math.max(8, Math.min(left, innerWidth - menu.offsetWidth - 8))}px`;
+      menu.style.maxHeight = `${Math.max(120, top > r.top ? below - 6 : r.top - 14)}px`;
+    }
+
+    /** Puts an app-styled button + menu in front of a <select>; the select stays the source of truth. */
+    function enhance(select) {
+      if (select._button) return select;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `cselect ${select.className}`;
+      btn.setAttribute('aria-haspopup', 'listbox');
+      btn.setAttribute('aria-expanded', 'false');
+      if (select.getAttribute('aria-label')) btn.setAttribute('aria-label', select.getAttribute('aria-label'));
+      btn.innerHTML = `<span class="cselect-label"></span>${CHEVRON}`;
+      select._button = btn;
+      select.classList.add('native-hidden');
+      select.tabIndex = -1;
+      select.after(btn);
+      const sync = () => {
+        const opt = select.options[select.selectedIndex];
+        btn.querySelector('.cselect-label').textContent = opt ? opt.textContent : '';
+        btn.disabled = select.disabled;
+      };
+      select._sync = sync;
+      // Keep the button up to date when code changes the value or the options.
+      Object.defineProperty(select, 'value', {
+        configurable: true,
+        get() { return valueProp.get.call(this); },
+        set(v) { valueProp.set.call(this, v); sync(); },
+      });
+      Object.defineProperty(select, 'selectedIndex', {
+        configurable: true,
+        get() { return indexProp.get.call(this); },
+        set(v) { indexProp.set.call(this, v); sync(); },
+      });
+      new MutationObserver(sync).observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
+      select.addEventListener('change', sync);
+      btn.addEventListener('click', () => openMenu(select));
+      btn.addEventListener('keydown', e => {
+        if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (openFor !== select) openMenu(select);
+          else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') highlight(active + (e.key === 'ArrowDown' ? 1 : -1));
+          else menu.querySelectorAll('.cmenu-item')[active]?.click();
+        } else if (e.key === 'Escape' && openFor === select) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeMenu(true);
+        } else if (e.key === 'Tab') closeMenu();
+      });
+      sync();
+      return select;
+    }
+
+    document.addEventListener('pointerdown', e => {
+      if (menu && !menu.contains(e.target) && !openFor?._button.contains(e.target)) closeMenu();
+    }, true);
+    document.addEventListener('scroll', e => { if (menu && !menu.contains(e.target)) place(); }, true);
+    addEventListener('resize', () => closeMenu());
+
+    /* Dialogs: confirm and "enter a name" */
+    function dialog({ title, text = '', input = null, ok = 'OK', cancel = 'Cancel', danger = false }) {
+      closeMenu();
+      return new Promise(resolve => {
+        const back = document.createElement('div');
+        back.className = 'dialog-back';
+        back.innerHTML = `<div class="dialog" role="dialog" aria-modal="true">
+          <h3></h3><p></p>
+          ${input ? '<input type="text" class="dialog-input" maxlength="60" spellcheck="false" autocomplete="off">' : ''}
+          <div class="dialog-actions"><button type="button" class="btn dialog-cancel"></button><button type="button" class="btn dialog-ok"></button></div>
+        </div>`;
+        back.querySelector('h3').textContent = title;
+        const p = back.querySelector('p');
+        p.textContent = text;
+        p.hidden = !text;
+        const field = back.querySelector('.dialog-input');
+        if (field) { field.value = input.value || ''; field.placeholder = input.placeholder || ''; }
+        const okBtn = back.querySelector('.dialog-ok');
+        okBtn.textContent = ok;
+        okBtn.classList.toggle('danger', danger);
+        back.querySelector('.dialog-cancel').textContent = cancel;
+        const previous = document.activeElement;
+        const done = result => {
+          back.remove();
+          previous?.focus?.();
+          resolve(result);
+        };
+        const accept = () => {
+          if (!field) return done(true);
+          const v = field.value.trim();
+          if (!v) { field.focus(); field.classList.add('shake'); setTimeout(() => field.classList.remove('shake'), 400); return; }
+          done(v);
+        };
+        okBtn.onclick = accept;
+        back.querySelector('.dialog-cancel').onclick = () => done(field ? null : false);
+        back.addEventListener('pointerdown', e => { if (e.target === back) done(field ? null : false); });
+        back.addEventListener('keydown', e => {
+          e.stopPropagation();
+          if (e.key === 'Escape') { e.preventDefault(); done(field ? null : false); }
+          else if (e.key === 'Enter' && (e.target === field || !field)) { e.preventDefault(); accept(); }
+          else if (e.key === 'Tab') { // keep the focus inside the dialog
+            const f = [...back.querySelectorAll('input, button')];
+            const i = f.indexOf(document.activeElement);
+            e.preventDefault();
+            f[(i + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
+          }
+        });
+        document.body.append(back);
+        (field || okBtn).focus();
+        if (field) field.select();
+      });
+    }
+
+    return {
+      enhance,
+      closeMenu,
+      confirm: (title, opts = {}) => dialog({ title, ok: 'OK', ...opts }),
+      prompt: (title, opts = {}) => dialog({ title, input: { value: opts.value, placeholder: opts.placeholder }, ok: 'Save', ...opts }),
+    };
+  })();
   const el = {
     modes: $('modes'), timer: $('timer'), phase: $('phaseLabel'), fill: $('progressFill'),
     start: $('startBtn'), reset: $('resetBtn'), skip: $('skipBtn'), extend: $('extendBtn'), intent: $('intent'),
@@ -322,7 +519,7 @@
     }
   }
 
-  function setMode(id) {
+  async function setMode(id) {
     if (id === activeModeId()) return;
     const item = currentItem();
     if (item) {
@@ -335,7 +532,7 @@
       retime(old);
       return;
     }
-    if (timer.running && !confirm('Switching modes resets the current timer. Continue?')) return;
+    if (timer.running && !(await ui.confirm('Switch mode?', { text: 'This resets the timer that is running.', ok: 'Switch' }))) return;
     const wasRunning = timer.running;
     settings.mode = id;
     saveSettings();
@@ -1249,6 +1446,7 @@
         </div>`;
       const select = li.querySelector('.preset');
       for (const m of modes()) select.append(new Option(m.name, m.id));
+      ui.enhance(select);
       const topic = li.querySelector('.topic');
       topic.addEventListener('input', () => {
         const item = li._row.item;
@@ -1430,8 +1628,8 @@
       lastRender = '';
     }
 
-    function clear() {
-      if (!plan.length || !confirm('Remove all planned sessions?')) return;
+    async function clear() {
+      if (!plan.length || !(await ui.confirm('Clear the schedule?', { text: 'All planned sessions are removed.', ok: 'Clear', danger: true }))) return;
       const keep = currentItem() && (started() || timer.phase === 'break') ? [plan[0]] : [];
       plan.splice(0, plan.length, ...keep);
       savePlan();
@@ -1492,14 +1690,14 @@
       if (show) render();
     }
 
-    function saveCurrent() {
+    async function saveCurrent() {
       if (!plan.length) return;
-      const name = prompt('Name for this template:', list.length ? '' : 'My study day');
-      if (!name || !name.trim()) return;
+      const name = await ui.prompt('Save as template', { text: 'Topics, presets, start times and music are saved.', value: list.length ? '' : 'My study day', placeholder: 'e.g. Exam prep' });
+      if (!name) return;
       const items = plan.map(i => ({ preset: i.preset, topic: i.topic || '', ...(i.at ? { time: hhmm(i.at) } : {}), ...(i.music ? { music: i.music } : {}) }));
       const existing = list.find(t => t.name.toLowerCase() === name.trim().toLowerCase());
       if (existing) {
-        if (!confirm(`Replace the template “${existing.name}”?`)) return;
+        if (!(await ui.confirm(`Replace “${existing.name}”?`, { text: 'A template with this name exists already.', ok: 'Replace' }))) return;
         existing.items = items;
       } else {
         list.push({ id: newId(), name: name.trim(), items });
@@ -1509,9 +1707,9 @@
       toast(`Saved template “${name.trim()}”.`);
     }
 
-    function load(t) {
+    async function load(t) {
       const keep = begun() ? [plan[0]] : [];
-      if (plan.length > keep.length && !confirm(`Replace your current schedule with “${t.name}”?`)) return;
+      if (plan.length > keep.length && !(await ui.confirm(`Load “${t.name}”?`, { text: 'It replaces the sessions you have planned now.', ok: 'Load' }))) return;
       let skipped = 0;
       const items = t.items.map(i => {
         const item = { id: newId(), preset: i.preset, topic: i.topic || '', ...(i.music ? { music: i.music } : {}) };
@@ -1537,8 +1735,8 @@
       toast(`Loaded “${t.name}”${skipped ? ` — ${skipped} start ${skipped === 1 ? 'time has' : 'times have'} already passed today` : ''}.`);
     }
 
-    function remove(t) {
-      if (!confirm(`Delete the template “${t.name}”?`)) return;
+    async function remove(t) {
+      if (!(await ui.confirm(`Delete “${t.name}”?`, { text: 'The template is removed for good.', ok: 'Delete', danger: true }))) return;
       list.splice(list.indexOf(t), 1);
       save();
       render();
@@ -1676,6 +1874,7 @@
 
   const longEvery = $('longEvery');
   for (let n = 2; n <= 8; n++) longEvery.append(new Option(`${n} sessions`, n));
+  ui.enhance(longEvery);
   longEvery.value = settings.longEvery;
   longEvery.onchange = () => { settings.longEvery = Number(longEvery.value); saveSettings(); render(); };
 
@@ -1937,6 +2136,7 @@
     return { open, close, isOpen };
   })();
 
+  ui.enhance($('deviceSelect'));
   async function loadDevices(announce) {
     const select = $('deviceSelect');
     try {
@@ -2138,6 +2338,7 @@
 
     const select = $('ambientSelect');
     for (const [id, name] of Object.entries(SOUNDS)) select.append(new Option(name, id));
+    ui.enhance(select);
     select.value = SOUNDS[settings.ambient] ? settings.ambient : 'off';
     select.onchange = () => {
       settings.ambient = select.value;

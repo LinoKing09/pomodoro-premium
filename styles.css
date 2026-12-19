@@ -455,3 +455,27 @@ body:has(.plan-row.dragging) { cursor: grabbing; user-select: none; }
 .timer.long { font-size: clamp(64px, 17vw, 250px); font-size: clamp(56px, 17cqi, 250px); }
 body.waiting .progress-fill { width: 0 !important; }
 .icon-btn:disabled { opacity: .3; cursor: default; background: transparent; }
+
+/* Mini timer window (Document Picture-in-Picture) */
+body.mini {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 10px 14px; gap: 2px; text-align: center; user-select: none;
+}
+.mini-phase { font-size: 11px; letter-spacing: .28em; text-transform: uppercase; color: var(--accent); font-weight: 500; }
+.mini-time { font-size: min(27vw, 46vh); font-weight: 200; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.03em; }
+.mini-time.long { font-size: min(19vw, 40vh); }
+.mini-progress { width: 80%; height: 3px; border-radius: 3px; background: var(--faint); overflow: hidden; margin: 8px 0 4px; }
+.mini-progress div { height: 100%; width: 0; background: var(--accent); transition: width .5s linear; }
+.mini-topic { font-size: 12.5px; color: var(--muted); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini-controls { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.mini-controls .icon-btn { width: 34px; height: 34px; }
+.mini-controls .icon-btn svg { width: 18px; height: 18px; }
+.mini-controls .icon-btn:disabled { opacity: .3; cursor: default; }
+.mini-extend {
+  padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: transparent;
+  color: var(--muted); font-size: 12px; font-weight: 500;
+}
+.mini-extend:hover { color: var(--text); }
+@media (max-height: 150px) { .mini-topic, .mini-controls { display: none; } }
+@media (max-height: 110px) { .mini-phase, .mini-progress { display: none; } }
+#miniBtn.active { color: var(--accent); }

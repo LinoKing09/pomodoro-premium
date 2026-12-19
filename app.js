@@ -358,6 +358,7 @@
   let lastRender = '';
   let lastModes = '';
   let lastActive = null;
+  let afterRender = () => {}; // set by the mini timer
   function render() {
     const wait = countdownMs();
     const ms = wait ?? remainingMs();
@@ -386,6 +387,7 @@
     if (modesKey !== lastModes) { lastModes = modesKey; renderModes(); }
     syncIntent();
     renderStats();
+    afterRender();
     // Timer stopped (e.g. schedule finished): bring the controls back.
     if (!active && document.body.classList.contains('idle')) wake();
   }
@@ -441,6 +443,7 @@
     document.documentElement.dataset.theme = settings.theme;
     document.querySelector('meta[name="theme-color"]').content = THEME_COLOR[settings.theme];
     document.querySelectorAll('#themeSeg button').forEach(b => b.classList.toggle('active', b.dataset.value === settings.theme));
+    afterRender();
   }
   function cycleTheme() {
     settings.theme = THEMES[(THEMES.indexOf(settings.theme) + 1) % THEMES.length];
@@ -1624,11 +1627,89 @@
       case 'e': extend(); break;
       case 't': cycleTheme(); break;
       case 'f': toggleFullscreen(); break;
+      case 'm': mini.toggle(); break;
       case 'p': panels.toggle('plan'); break;
       case 'w': panels.toggle('stats'); break;
       case '1': case '2': case '3': case '4': setMode(modes()[Number(e.key) - 1].id); break;
     }
   });
+
+  /* ---------- Mini timer: a small always-on-top window (Document Picture-in-Picture) ---------- */
+  const mini = (() => {
+    const btn = $('miniBtn');
+    if (!('documentPictureInPicture' in window)) return { toggle: () => toast('The mini timer needs Chrome or Edge on a computer.') };
+    btn.hidden = false;
+    const PLAY = '<svg viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></svg>';
+    const PAUSE = '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>';
+    const SKIP = '<svg viewBox="0 0 24 24"><path d="M6 5l9 7-9 7zM18 5v14"/></svg>';
+    let win = null, ui = null;
+
+    async function toggle() {
+      if (win) { win.close(); return; }
+      try {
+        win = await documentPictureInPicture.requestWindow({ width: 300, height: 190 });
+      } catch {
+        return toast('The mini timer could not be opened.');
+      }
+      const doc = win.document;
+      for (const link of document.querySelectorAll('link[rel="stylesheet"]')) {
+        const copy = doc.createElement('link');
+        copy.rel = 'stylesheet';
+        copy.href = link.href;
+        doc.head.append(copy);
+      }
+      doc.title = 'Pomodoro';
+      doc.body.className = 'mini';
+      doc.body.innerHTML = `<div class="mini-phase"></div><div class="mini-time"></div>
+        <div class="mini-progress"><div></div></div><div class="mini-topic"></div>
+        <div class="mini-controls">
+          <button class="icon-btn" data-a="toggle"></button>
+          <button class="mini-extend" data-a="extend" title="+5 minutes">+5</button>
+          <button class="icon-btn" data-a="skip" title="Skip">${SKIP}</button>
+        </div>`;
+      ui = {
+        phase: doc.querySelector('.mini-phase'), time: doc.querySelector('.mini-time'),
+        fill: doc.querySelector('.mini-progress div'), topic: doc.querySelector('.mini-topic'),
+        toggle: doc.querySelector('[data-a="toggle"]'), extend: doc.querySelector('[data-a="extend"]'),
+        skip: doc.querySelector('[data-a="skip"]'),
+      };
+      ui.toggle.onclick = () => (timer.running ? pause() : start());
+      ui.extend.onclick = () => extend();
+      ui.skip.onclick = () => advance();
+      doc.addEventListener('keydown', e => {
+        if (e.key === ' ') { e.preventDefault(); timer.running ? pause() : start(); }
+        else if (e.key.toLowerCase() === 'e') extend();
+        else if (e.key.toLowerCase() === 's') advance();
+      });
+      win.addEventListener('pagehide', () => { win = ui = null; btn.classList.remove('active'); });
+      btn.classList.add('active');
+      update();
+    }
+
+    function update() {
+      if (!ui) return;
+      const doc = win.document;
+      doc.documentElement.dataset.theme = settings.theme;
+      doc.body.dataset.phase = timer.phase;
+      ui.phase.textContent = el.phase.textContent;
+      ui.time.textContent = el.timer.textContent;
+      ui.time.classList.toggle('long', el.timer.textContent.length > 5);
+      ui.fill.style.width = el.fill.style.width;
+      const topic = currentItem() ? currentItem().topic : settings.intent;
+      ui.topic.textContent = topic || '';
+      ui.topic.hidden = !topic;
+      const waiting = countdownMs() != null;
+      ui.toggle.innerHTML = timer.running ? PAUSE : PLAY;
+      ui.toggle.title = waiting ? 'Start now' : timer.running ? 'Pause' : 'Start';
+      ui.skip.disabled = waiting;
+      ui.extend.hidden = !started();
+      doc.title = el.timer.textContent;
+    }
+
+    afterRender = update;
+    return { toggle, update };
+  })();
+  $('miniBtn').onclick = () => mini.toggle();
 
   /* ---------- Boot ---------- */
   // A timer that ran out while the page was closed: move on to the next phase, but don't auto-start

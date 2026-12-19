@@ -681,6 +681,7 @@
   /* Own modes: the "Custom" button folds out a bar with them, plus "+" to make a new one. */
   const customBar = (() => {
     const bar = $('customBar');
+    if (!bar) return { render() {}, open() {}, isOpen: () => false, edit() {} };
     const wrap = bar.parentElement;
     let open = false;
     const PENCIL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>';

@@ -1,6 +1,6 @@
 /* Offline support: the app's own files are fetched from the network first (so updates show up
    right away) and fall back to the cached copy when there is no connection. */
-const CACHE = 'pomodoro-v1';
+const CACHE = 'pomodoro-v2';
 const FILES = [
   './', 'index.html', 'styles.css', 'app.js', 'spotify.js', 'icon.svg', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
@@ -37,8 +37,10 @@ self.addEventListener('fetch', event => {
   event.respondWith((async () => {
     const cache = await caches.open(CACHE);
     try {
+      // `no-cache`: always ask the server whether a file changed, so the browser's own cache
+      // can never mix a new page with an old script (that left the app dead after an update).
       const res = await Promise.race([
-        fetch(req),
+        fetch(req.mode === 'navigate' ? req.url : req, { cache: 'no-cache' }),
         new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 4000)),
       ]);
       if (res.ok) cache.put(req.mode === 'navigate' ? './' : req, res.clone());

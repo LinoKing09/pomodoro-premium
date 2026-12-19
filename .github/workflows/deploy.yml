@@ -46,6 +46,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Keep only the website files
         run: rm -rf tests node_modules package.json package-lock.json playwright.config.js .github
+      - name: Give the scripts and styles a version, so browsers never mix old and new files
+        run: sed -i -E "s/(href|src)=\"(styles\.css|spotify\.js|app\.js)\"/\1=\"\2?v=${GITHUB_SHA::8}\"/" index.html && grep -E 'v=[0-9a-f]{8}' index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

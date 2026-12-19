@@ -741,6 +741,7 @@
 
   /* ---------- Panels (bottom right) ---------- */
   const X_ICON = '<svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>';
+  const GRIP_ICON = '<svg viewBox="0 0 24 24"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="3"/></svg>';
   const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
   const clockTime = t => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
@@ -755,6 +756,7 @@
         $(id).setAttribute('aria-expanded', String(name === n));
       }
       if (name === 'plan') schedule.render();
+      else templates.close();
       if (name === 'stats') weekStats.render();
     }
     const current = () => document.body.dataset.panel || '';
@@ -825,11 +827,77 @@
     }
 
     const canRemove = item => !(item.id === timer.itemId && (started() || timer.phase === 'break'));
+    const movable = item => !item.free && plan.includes(item) && canRemove(item);
+
+    /** Moves a session to another place in the plan (a session that has begun stays first). */
+    function moveTo(item, index) {
+      const from = plan.indexOf(item);
+      const min = plan[0] && !movable(plan[0]) ? 1 : 0;
+      index = Math.max(min, Math.min(plan.length - 1, index));
+      if (from < 0 || index === from || !movable(item)) return false;
+      const head = plan[0];
+      const adopted = timer.itemId === head.id;
+      plan.splice(from, 1);
+      plan.splice(index, 0, item);
+      // The idle timer belongs to whichever session is first now.
+      if (adopted && plan[0] !== head) { timer.itemId = plan[0].id; saveTimer(); syncIntent(); }
+      savePlan();
+      render();
+      lastRender = '';
+      return true;
+    }
+
+    let drag = null;
+    function startDrag(e, li) {
+      if (e.button > 0 || !movable(li._row.item)) return;
+      e.preventDefault();
+      // Window listeners: the row element moves around in the DOM while it is dragged.
+      window.addEventListener('pointermove', moveDrag);
+      window.addEventListener('pointerup', endDrag);
+      window.addEventListener('pointercancel', endDrag);
+      drag = { item: li._row.item, li, grab: e.clientY - li.getBoundingClientRect().top };
+      li.classList.add('dragging');
+      list.classList.add('reordering');
+    }
+    function moveDrag(e) {
+      if (!drag) return;
+      const y = e.clientY;
+      // New place = number of other sessions whose middle is above the pointer.
+      const min = plan[0] && !movable(plan[0]) ? 1 : 0;
+      let index = min;
+      for (const item of plan.slice(min)) {
+        if (item === drag.item) continue;
+        const row = rowEls.get(`${item.id}:focus`);
+        if (!row) continue;
+        const r = row.getBoundingClientRect();
+        if (y > r.top + r.height / 2) index++;
+      }
+      moveTo(drag.item, index);
+      const li = rowEls.get(`${drag.item.id}:focus`) || drag.li;
+      li.style.transform = '';
+      const box = li.getBoundingClientRect(), bounds = list.getBoundingClientRect();
+      const top = Math.max(bounds.top, Math.min(bounds.bottom - box.height, y - drag.grab)); // stay inside the list
+      li.style.transform = `translateY(${top - box.top}px)`;
+      drag.li = li;
+    }
+    function endDrag() {
+      window.removeEventListener('pointermove', moveDrag);
+      window.removeEventListener('pointerup', endDrag);
+      window.removeEventListener('pointercancel', endDrag);
+      if (!drag) return;
+      drag.li.classList.remove('dragging');
+      drag.li.style.transform = '';
+      list.classList.remove('reordering');
+      drag = null;
+      render();
+    }
 
     function createRow(r) {
       const li = document.createElement('li');
       li.className = `plan-row ${r.kind}`;
       li.dataset.kind = r.kind;
+      // Rows that move around (reordering) shouldn't replay their entry animation.
+      li.addEventListener('animationend', () => li.classList.add('in'), { once: true });
       if (r.kind !== 'focus') {
         li.innerHTML = '<div class="when"><span class="t1"></span><span class="t2"></span></div><div class="what"><span class="label"></span></div>';
         return li;
@@ -839,7 +907,10 @@
           <input class="topic" type="text" maxlength="80" placeholder="Topic" aria-label="Session topic">
           <div class="meta"><select class="preset" aria-label="Session preset"></select><span class="len"></span></div>
         </div>
-        <button class="icon-btn del" title="Remove session" aria-label="Remove session">${X_ICON}</button>`;
+        <div class="acts">
+          <button class="icon-btn del" title="Remove session" aria-label="Remove session">${X_ICON}</button>
+          <button class="icon-btn grip" title="Drag to reorder (or use ↑ ↓)" aria-label="Move session">${GRIP_ICON}</button>
+        </div>`;
       const select = li.querySelector('.preset');
       for (const m of modes()) select.append(new Option(m.name, m.id));
       const topic = li.querySelector('.topic');
@@ -852,6 +923,16 @@
       topic.addEventListener('keydown', e => { if (e.key === 'Enter') topic.blur(); });
       select.addEventListener('change', () => setPreset(li._row.item, select.value));
       li.querySelector('.del').addEventListener('click', () => remove(li._row.item));
+      const grip = li.querySelector('.grip');
+      grip.addEventListener('pointerdown', e => startDrag(e, li));
+      grip.addEventListener('keydown', e => {
+        const by = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+        if (!by) return;
+        e.preventDefault();
+        const item = li._row.item;
+        moveTo(item, plan.indexOf(item) + by);
+        grip.focus();
+      });
       const startInput = li.querySelector('.start-input');
       startInput.addEventListener('change', () => changeStart(li._row.item, startInput.value));
       startInput.addEventListener('keydown', e => { if (e.key === 'Enter') startInput.blur(); });
@@ -883,6 +964,7 @@
       select.disabled = !!r.past || !!r.item.free;
       setText(li.querySelector('.len'), `${r.min} min`);
       li.querySelector('.del').hidden = !!r.past || !!r.item.free || !canRemove(r.item);
+      li.querySelector('.grip').hidden = !!r.past || !movable(r.item) || plan.filter(movable).length < 2;
       // Every upcoming session can get its own start time (e.g. 16:00 after a free afternoon).
       const editable = !r.past && !r.item.free && !(r.item === currentItem() && (started() || timer.phase === 'break'));
       const startInput = li.querySelector('.start-input');
@@ -1003,6 +1085,107 @@
     };
     $('planClear').onclick = clear;
     return { render, retire };
+  })();
+
+  /* Schedule templates: save a plan you repeat often and load it again with one click. */
+  const templates = (() => {
+    const list = store.get('pomo.templates', []);
+    const save = () => store.set('pomo.templates', list);
+    const menu = $('tplMenu'), btn = $('tplBtn');
+    const hhmm = ts => { const d = new Date(ts); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+    const begun = () => !!currentItem() && (started() || timer.phase === 'break');
+
+    function describeTpl(t) {
+      const min = t.items.reduce((sum, i, n) => {
+        const p = presetById(i.preset);
+        return sum + p.focus + (n < t.items.length - 1 ? p.break : 0);
+      }, 0);
+      const topics = t.items.map(i => i.topic).filter(Boolean);
+      return `${t.items.length} ${t.items.length === 1 ? 'session' : 'sessions'} · ${fmtMinutes(min)}${topics.length ? ' · ' + topics.join(', ') : ''}`;
+    }
+
+    function render() {
+      const ul = $('tplList');
+      ul.innerHTML = '';
+      for (const t of list) {
+        const li = document.createElement('li');
+        li.innerHTML = `<button class="load" role="menuitem"><strong></strong><small></small></button>
+          <button class="icon-btn" title="Delete template" aria-label="Delete template">${X_ICON}</button>`;
+        li.querySelector('strong').textContent = t.name;
+        li.querySelector('small').textContent = describeTpl(t);
+        li.querySelector('.load').onclick = () => load(t);
+        li.querySelector('.icon-btn').onclick = () => remove(t);
+        ul.append(li);
+      }
+      $('tplEmpty').hidden = list.length > 0;
+      $('tplSave').disabled = plan.length === 0;
+    }
+
+    function open(show = menu.hidden) {
+      menu.hidden = !show;
+      btn.classList.toggle('active', show);
+      btn.setAttribute('aria-expanded', String(show));
+      if (show) render();
+    }
+
+    function saveCurrent() {
+      if (!plan.length) return;
+      const name = prompt('Name for this template:', list.length ? '' : 'My study day');
+      if (!name || !name.trim()) return;
+      const items = plan.map(i => ({ preset: i.preset, topic: i.topic || '', ...(i.at ? { time: hhmm(i.at) } : {}) }));
+      const existing = list.find(t => t.name.toLowerCase() === name.trim().toLowerCase());
+      if (existing) {
+        if (!confirm(`Replace the template “${existing.name}”?`)) return;
+        existing.items = items;
+      } else {
+        list.push({ id: newId(), name: name.trim(), items });
+      }
+      save();
+      render();
+      toast(`Saved template “${name.trim()}”.`);
+    }
+
+    function load(t) {
+      const keep = begun() ? [plan[0]] : [];
+      if (plan.length > keep.length && !confirm(`Replace your current schedule with “${t.name}”?`)) return;
+      let skipped = 0;
+      const items = t.items.map(i => {
+        const item = { id: newId(), preset: i.preset, topic: i.topic || '' };
+        if (i.time) {
+          // Start times are kept as clock times; one that has passed today is left out.
+          const [h, m] = i.time.split(':').map(Number);
+          const d = new Date();
+          d.setHours(h, m, 0, 0);
+          if (d.getTime() > Date.now()) item.at = d.getTime();
+          else skipped++;
+        }
+        return item;
+      });
+      plan.splice(0, plan.length, ...keep, ...items);
+      savePlan();
+      // An idle timer takes over the first session of the template.
+      if (!keep.length) { timer.itemId = timer.phase === 'focus' ? plan[0].id : null; saveTimer(); }
+      lastRender = '';
+      open(false);
+      schedule.render();
+      syncIntent();
+      render();
+      toast(`Loaded “${t.name}”${skipped ? ` — ${skipped} start ${skipped === 1 ? 'time has' : 'times have'} already passed today` : ''}.`);
+    }
+
+    function remove(t) {
+      if (!confirm(`Delete the template “${t.name}”?`)) return;
+      list.splice(list.indexOf(t), 1);
+      save();
+      render();
+    }
+
+    btn.onclick = e => { e.stopPropagation(); open(); };
+    $('tplSave').onclick = saveCurrent;
+    document.addEventListener('pointerdown', e => {
+      if (!menu.hidden && !menu.contains(e.target) && !btn.contains(e.target)) open(false);
+    });
+    return { close: () => open(false), isOpen: () => !menu.hidden };
   })();
 
   /* Weekly statistics: focus time per day, Monday to Sunday. */
@@ -1372,6 +1555,7 @@
 
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && picker.isOpen()) return picker.close();
+    if (e.key === 'Escape' && templates.isOpen()) return templates.close();
     if (e.key === 'Escape' && document.body.classList.contains('drawer-open')) return openDrawer(false);
     const t = e.target;
     if (e.key === 'Escape' && panels.current()) {

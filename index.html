@@ -67,8 +67,21 @@
         <h2>Schedule</h2>
         <p class="panel-sub" id="planSummary"></p>
       </div>
-      <button class="icon-btn" data-close-panel aria-label="Close schedule">
-        <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>
+      <div class="panel-actions">
+        <button class="icon-btn" id="tplBtn" title="Templates" aria-label="Templates" aria-haspopup="true" aria-expanded="false">
+          <svg viewBox="0 0 24 24"><path d="M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5a1 1 0 0 1 1-1z"/></svg>
+        </button>
+        <button class="icon-btn" data-close-panel aria-label="Close schedule">
+          <svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="menu" id="tplMenu" role="menu" hidden>
+      <div class="menu-title">Templates</div>
+      <ul class="menu-list" id="tplList"></ul>
+      <p class="menu-empty" id="tplEmpty">No templates yet. Plan a day you repeat often (e.g. your exam-prep routine) and save it here.</p>
+      <button class="menu-action" id="tplSave">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Save this schedule as a template
       </button>
     </div>
     <div class="panel-body">

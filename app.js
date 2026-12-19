@@ -342,6 +342,8 @@
   /* Ticks come from a worker so they keep coming when the tab is in the background. */
   const ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 250);'], { type: 'text/javascript' })));
   ticker.onmessage = () => {
+    const wait = countdownMs();
+    if (wait != null && wait < 120000) music.precheck(`${currentItem().id}:${currentItem().at}`, currentItem().at);
     checkPlannedStart();
     completeDue();
     render();
@@ -572,6 +574,8 @@
     let pollTimer = null;
     let restoreVolume = null; // volume to return to after a fade-out
     let fadeDevice = null;
+    let device = null;        // the device actually in use (the saved one, or a fallback)
+    let checkedFor = '';      // planned start that the device check already ran for
 
     const FADE_STEPS = 6;
     const FADE_STEP_MS = 350;
@@ -640,16 +644,61 @@
       }
     }
 
+    /**
+     * Another device to play on when the chosen one isn't available (e.g. the phone's Spotify
+     * app was closed): the active device, otherwise the first one that is online.
+     */
+    async function fallbackDevice(skip) {
+      const list = await Spotify.devices().catch(() => []);
+      const usable = list.filter(d => d.id !== skip && !d.is_restricted);
+      return usable.find(d => d.is_active) || usable[0] || null;
+    }
+
+    /** Runs a playback request; on "no such / no active device" it retries once on a fallback device. */
+    async function onDevice(fn) {
+      try {
+        return await fn(device ?? settings.deviceId);
+      } catch (err) {
+        if (err.status !== 404) throw err;
+        const fb = await fallbackDevice(device ?? settings.deviceId);
+        if (!fb) throw err;
+        device = fb.id;
+        toast(settings.deviceId
+          ? `${settings.deviceName || 'Your Spotify device'} isn't available — playing on ${fb.name} instead.`
+          : `Playing on ${fb.name}.`, 6000);
+        return await fn(device);
+      }
+    }
+
+    /** Shortly before a planned start: make sure there is a Spotify device to play on. */
+    async function precheck(key, at) {
+      if (!active() || checkedFor === key) return;
+      checkedFor = key;
+      const list = await Spotify.devices().catch(() => null);
+      if (!list) return;
+      const when = clockTime(at);
+      if (!list.length) {
+        toast(`Spotify isn't open on any device — open it on your phone so the music can start at ${when}.`, 10000);
+        notify(`Open Spotify on your phone — your session starts at ${when}.`);
+        return;
+      }
+      if (settings.deviceId && !list.some(d => d.id === settings.deviceId)) {
+        const fb = list.find(d => d.is_active) || list[0];
+        toast(`${settings.deviceName || 'Your Spotify device'} is offline — open Spotify there, or the music plays on ${fb.name} at ${when}.`, 10000);
+        notify(`${settings.deviceName || 'Your Spotify device'} is offline — open Spotify there before ${when}.`);
+      }
+    }
+
     async function playPhase(phase) {
       const pl = settings.playlists[phase];
-      const device = settings.deviceId;
       if (!pl) {
         // No playlist for this phase: silence.
-        if (ours) await Spotify.pause(device).catch(() => {});
+        if (ours) await Spotify.pause(device ?? settings.deviceId).catch(() => {});
         loadedPhase = null;
         ours = false;
         return;
       }
+      device = null; // try the chosen device again for every new playlist
       const order = settings.order[phase];
       const body = { context_uri: pl.uri };
       const saved = positions[pl.id];
@@ -659,13 +708,16 @@
       } else if (order === 'shuffle' && pl.total > 1) {
         body.offset = { position: Math.floor(Math.random() * pl.total) };
       }
-      try {
-        await Spotify.play(device, body);
-      } catch (err) {
-        // The saved track may have been removed from the playlist – start from the top instead.
-        if (!body.offset || err.status === 403 || err.status === 401) throw err;
-        await Spotify.play(device, { context_uri: pl.uri });
-      }
+      await onDevice(async id => {
+        try {
+          await Spotify.play(id, body);
+        } catch (err) {
+          // The saved track may have been removed from the playlist – start from the top instead.
+          if (!body.offset || [401, 403, 404].includes(err.status)) throw err;
+          await Spotify.play(id, { context_uri: pl.uri });
+        }
+      });
+      device ??= settings.deviceId;
       loadedPhase = phase;
       ours = true;
       await sleep(350);
@@ -702,7 +754,7 @@
       onStart(phase) {
         enqueue(async () => {
           try {
-            if (loadedPhase === phase) { await Spotify.resume(settings.deviceId); ours = true; }
+            if (loadedPhase === phase) { await onDevice(id => Spotify.resume(id)); ours = true; }
             else await playPhase(phase);
           } finally {
             if (ours) await fadeIn();
@@ -725,7 +777,7 @@
           await fadeOut();
           ours = false;
           try {
-            await Spotify.pause(settings.deviceId).catch(err => { if (err.status !== 403) throw err; });
+            await Spotify.pause(device ?? settings.deviceId).catch(err => { if (err.status !== 403 && err.status !== 404) throw err; });
           } finally {
             await restore();
           }
@@ -735,7 +787,8 @@
         if (!settings.playlists[phase]) return toast(`Pick a ${phase} playlist first.`);
         queue = queue.then(() => playPhase(phase)).then(() => toast(`Playing your ${phase} playlist.`)).catch(handleError);
       },
-      forget() { loadedPhase = null; ours = false; },
+      forget() { loadedPhase = null; ours = false; device = null; },
+      precheck,
     };
   })();
 

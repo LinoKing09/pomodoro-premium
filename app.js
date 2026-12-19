@@ -37,6 +37,7 @@
     order: { focus: 'shuffle', break: 'continuous' },
     coverTint: false,
     npStyle: 'simple',
+    npControls: true,
     npQueueOpen: false,
     phaseVolume: { on: false, focus: 70, break: 35 },
     sessionMusic: false,
@@ -998,6 +999,7 @@
 
     card.hidden = !extended;
     card.classList.toggle('paused', !st.is_playing);
+    card.classList.toggle('no-play-ctrls', !settings.npControls);
     setText($('npSong'), st.item.name);
     setText($('npArtist'), [artists, contextLabel(st.context?.uri)].filter(Boolean).join(' · '));
     setText($('npDevice'), st.device?.name || '');
@@ -2105,6 +2107,7 @@
   // Now playing: simple line or the card with cover, controls and queue
   function renderNpStyle() {
     document.querySelectorAll('#npStyleSeg button').forEach(b => b.classList.toggle('active', b.dataset.value === settings.npStyle));
+    $('npControlsRow').hidden = settings.npStyle !== 'extended';
   }
   document.querySelectorAll('#npStyleSeg button').forEach(b => b.addEventListener('click', () => {
     settings.npStyle = b.dataset.value;
@@ -2114,6 +2117,7 @@
     if (Spotify.isConnected()) music.poll();
   }));
   renderNpStyle();
+  bindToggle('optNpControls', 'npControls', () => $('npCard').classList.toggle('no-play-ctrls', !settings.npControls));
   bindToggle('optCoverTint', 'coverTint', input => {
     showTrack(lastState);
     if (input.checked && !lastState?.item) toast('The colour shows up while Spotify plays something.');

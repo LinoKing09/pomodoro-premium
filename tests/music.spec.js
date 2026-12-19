@@ -23,7 +23,10 @@ test.describe('Music', () => {
     await expect(page.locator('#npCard')).toBeHidden();
 
     await page.click('#settingsBtn');
+    await expect(page.locator('#npStyleSeg button')).toHaveText(['Simple Player', 'Advanced Player']);
+    await expect(page.locator('#npControlsRow')).toBeHidden(); // only for the advanced player
     await page.click('#npStyleSeg button[data-value="extended"]');
+    await expect(page.locator('#npControlsRow')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.locator('#npCard')).toBeVisible();
     await expect(page.locator('#nowPlaying')).toBeHidden();
@@ -47,6 +50,17 @@ test.describe('Music', () => {
     await expect(page.locator('#npQueue')).toBeVisible(); // remembered
     await page.click('#npQueueBtn');
     await expect(page.locator('#npQueue')).toBeHidden();
+
+    // The play controls can be hidden; like and queue stay.
+    await page.click('#settingsBtn');
+    await page.click('#optNpControls');
+    await page.keyboard.press('Escape');
+    for (const id of ['#npPrev', '#npPlay', '#npNext']) await expect(page.locator(id)).toBeHidden();
+    await expect(page.locator('#npLike')).toBeVisible();
+    await expect(page.locator('#npQueueBtn')).toBeVisible();
+    await page.reload();
+    await expect(page.locator('#npCard')).toBeVisible();
+    await expect(page.locator('#npPlay')).toBeHidden(); // remembered
   });
 
   test('background colour follows the album cover (option)', async ({ page }) => {
@@ -65,6 +79,14 @@ test.describe('Music', () => {
     await expect(page.locator('body')).toHaveClass(/tinted/);
     const bg = await page.evaluate(() => document.body.style.getPropertyValue('--bg2'));
     expect(bg).toMatch(/^hsl\(26\d /); // purple hue
+    // It fades over instead of jumping: right after the switch the colour is still on its way.
+    const shown = () => page.evaluate(() => getComputedStyle(document.body).getPropertyValue('--bg2'));
+    const early = await shown();
+    await page.waitForTimeout(2000);
+    const late = await shown();
+    expect(late).not.toBe(early);
+    await page.waitForTimeout(300);
+    expect(await shown()).toBe(late); // and then it stays
     await page.click('#optCoverTint');
     await expect(page.locator('body')).not.toHaveClass(/tinted/);
   });

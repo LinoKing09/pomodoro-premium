@@ -1,3 +1,8 @@
+/* Registered so the background colours can fade into each other (cover colour, theme, focus ↔ break). */
+@property --bg1 { syntax: '<color>'; inherits: true; initial-value: #08142b; }
+@property --bg2 { syntax: '<color>'; inherits: true; initial-value: #10284f; }
+@property --panel { syntax: '<color>'; inherits: true; initial-value: #0d1d3a; }
+
 :root {
   --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --radius: 14px;
@@ -55,7 +60,7 @@ body {
   grid-template-rows: auto 1fr auto;
   grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
-  transition: background .8s var(--ease), color .4s;
+  transition: --bg1 1.6s ease, --bg2 1.6s ease, --panel 1.6s ease, color .4s;
   -webkit-font-smoothing: antialiased;
 }
 button, input, select { font: inherit; color: inherit; }
@@ -573,6 +578,7 @@ body.idle .np-card:not(:hover) { opacity: .55; }
 .np-group .np-play { width: 38px; height: 38px; background: var(--text); color: var(--bg1); margin: 0 2px; }
 .np-group .np-play:hover { background: var(--text); filter: brightness(.92); color: var(--bg1); }
 .np-group .np-play svg { fill: currentColor; stroke: none; }
+.np-card.no-play-ctrls :is(#npPrev, #npPlay, #npNext) { display: none; }
 #npLike[aria-pressed="true"] { color: #1ed760; }
 #npLike[aria-pressed="true"] svg { fill: currentColor; }
 #npQueueBtn[aria-expanded="true"] { color: var(--accent); }

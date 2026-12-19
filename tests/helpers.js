@@ -12,7 +12,7 @@ async function seed(page, { settings = {}, plan, spotify = false } = {}) {
     if (spotify) {
       s.clientId = '0123456789abcdef0123456789abcdef';
       s.playlists = { focus: pl('F'.repeat(22)), break: pl('B'.repeat(22)) };
-      localStorage.setItem('pomo.spotify.token', JSON.stringify({ access_token: 't', refresh_token: 'r', expires_at: Date.now() + 3e6 }));
+      localStorage.setItem('pomo.spotify.token', JSON.stringify({ access_token: 't', refresh_token: 'r', expires_at: Date.now() + 3e6, scope: 'user-library-read user-library-modify' }));
     }
     localStorage.setItem('pomo.settings', JSON.stringify(s));
     if (plan) localStorage.setItem('pomo.plan', JSON.stringify(plan));
@@ -23,13 +23,24 @@ async function seed(page, { settings = {}, plan, spotify = false } = {}) {
  * Fakes the Spotify Web API. Returns the list of playback requests ("play@device", …).
  * `devices`: what /me/player/devices reports; `offline`: device ids that answer 404.
  */
-async function mockSpotify(page, { devices = [], offline = [] } = {}) {
+async function mockSpotify(page, { devices = [], offline = [], player = null, queue = [] } = {}) {
   const calls = [];
   await page.route('https://api.spotify.com/**', route => {
     const req = route.request();
     const url = new URL(req.url());
     const device = url.searchParams.get('device_id') || '';
+    if (req.method() !== 'GET' && !url.pathname.startsWith('/v1/me/player')) {
+      calls.push(`${req.method()} ${url.pathname.replace('/v1', '')}`);
+      return route.fulfill({ status: 200, body: '' });
+    }
+    if (req.method() === 'POST') {
+      calls.push(`${url.pathname.replace('/v1/me/player/', '')}@${device}`);
+      return route.fulfill({ status: 204 });
+    }
     if (req.method() === 'PUT') {
+      const body = req.postDataJSON() || null;
+      if (body?.context_uri) calls.push(`context:${body.context_uri.split(':').pop()}`);
+      if (url.searchParams.get('volume_percent')) calls.push(`volume=${url.searchParams.get('volume_percent')}`);
       calls.push(`${url.pathname.replace('/v1/me/player/', '')}@${device}`);
       if (offline.includes(device)) {
         return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: { status: 404, message: 'Device not found' } }) });
@@ -40,7 +51,9 @@ async function mockSpotify(page, { devices = [], offline = [] } = {}) {
     if (url.pathname === '/v1/me') body = { display_name: 'Tester' };
     else if (url.pathname === '/v1/me/player/devices') body = { devices };
     else if (url.pathname === '/v1/me/playlists') body = { items: [] };
-    else if (url.pathname === '/v1/me/player') return route.fulfill({ status: 204 });
+    else if (url.pathname === '/v1/me/player/queue') body = { queue };
+    else if (url.pathname === '/v1/me/tracks/contains') body = [false];
+    else if (url.pathname === '/v1/me/player') return player ? route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(player) }) : route.fulfill({ status: 204 });
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
   });
   return calls;

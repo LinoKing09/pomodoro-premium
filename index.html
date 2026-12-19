@@ -68,6 +68,36 @@
       <div class="stats chrome" id="stats"></div>
     </div>
     <div class="now-playing" id="nowPlaying" hidden><span class="np-title" id="npTitle"></span><span class="np-time" id="npTime"></span></div>
+    <div class="np-card" id="npCard" hidden>
+      <span class="np-cover" id="npCover"></span>
+      <div class="np-meta">
+        <div class="np-song" id="npSong"></div>
+        <div class="np-artist" id="npArtist"></div>
+        <div class="np-bar"><span id="npPos">0:00</span><div class="np-track"><div id="npFill"></div></div><span id="npDur">0:00</span></div>
+      </div>
+      <div class="np-ctrls">
+        <span class="np-device" id="npDevice"></span>
+        <div class="np-group">
+          <button class="icon-btn" id="npLike" title="Save to Liked Songs" aria-label="Save to Liked Songs" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>
+          </button>
+          <button class="icon-btn" id="npPrev" title="Previous song" aria-label="Previous song">
+            <svg viewBox="0 0 24 24"><path d="M18 5l-9 7 9 7zM6 5v14"/></svg>
+          </button>
+          <button class="icon-btn np-play" id="npPlay" title="Play / pause music" aria-label="Play or pause music"></button>
+          <button class="icon-btn" id="npNext" title="Next song" aria-label="Next song">
+            <svg viewBox="0 0 24 24"><path d="M6 5l9 7-9 7zM18 5v14"/></svg>
+          </button>
+          <button class="icon-btn" id="npQueueBtn" title="Up next" aria-label="Show up next" aria-expanded="false">
+            <svg viewBox="0 0 24 24"><path d="M4 6h12M4 12h12M4 18h8M18 15v6M15 18h6"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="np-queue" id="npQueue" hidden>
+        <h4>Up next</h4>
+        <ul id="npQueueList"></ul>
+      </div>
+    </div>
   </footer>
 
   <section class="panel" id="planPanel" aria-label="Schedule">
@@ -157,6 +187,14 @@
         <button data-value="midnight">Midnight</button>
         <button data-value="pomodoro">Pomodoro</button>
       </div>
+      <label class="row"><span>Background colour from the album cover</span><input type="checkbox" id="optCoverTint"></label>
+      <div class="field">
+        <span>Now playing (Spotify)</span>
+        <div class="seg small" id="npStyleSeg">
+          <button data-value="simple">Simple</button>
+          <button data-value="extended">With cover &amp; controls</button>
+        </div>
+      </div>
       <div class="install" id="installBox">
         <button class="btn" id="installBtn" hidden>Install as app</button>
         <small class="hint" id="installHint">Install it as an app: in Chrome/Edge use the install icon in the address bar; on iPhone/iPad tap Share → Add to Home Screen. Works offline, too.</small>
@@ -223,6 +261,14 @@
         <label class="row"><span>Pause music when timer pauses</span><input type="checkbox" id="optPauseMusic"></label>
         <label class="row"><span>Fade music between phases</span><input type="checkbox" id="optFade"></label>
         <small class="hint">Fading needs a device that allows volume control — iPhones don't, Android and computers do.</small>
+        <label class="row"><span>Separate volume for focus and breaks</span><input type="checkbox" id="optPhaseVolume"></label>
+        <div id="phaseVolumeBox" hidden>
+          <label class="row"><span>Focus volume</span><span class="range"><input type="range" id="volFocus" min="5" max="100" step="5"><output id="volFocusOut"></output></span></label>
+          <label class="row"><span>Break volume</span><span class="range"><input type="range" id="volBreak" min="5" max="100" step="5"><output id="volBreakOut"></output></span></label>
+          <small class="hint">Not available on Apple devices (iPhone, iPad).</small>
+        </div>
+        <label class="row"><span>Choose music per planned session</span><input type="checkbox" id="optSessionMusic"></label>
+        <small class="hint" id="sessionMusicHint" hidden>Pick it in the schedule with “+ Music”. Sessions without their own music use the focus music below.</small>
 
         <label class="field">
           <span>Playback device</span>
@@ -274,6 +320,7 @@
         <li><kbd>T</kbd> Switch theme</li>
         <li><kbd>F</kbd> Fullscreen</li>
         <li><kbd>M</kbd> Mini timer (Chrome / Edge)</li>
+        <li><kbd>N</kbd> Next song (Spotify)</li>
       </ul>
     </section>
   </aside>

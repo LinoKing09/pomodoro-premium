@@ -16,6 +16,10 @@ A calm, full-screen Pomodoro timer meant to run on a second monitor while you st
 - Current song with its playback time in the corner
 - “What are you working on?” line and a daily session counter
 - **Schedule** (calendar icon, bottom left): plan your sessions like a timetable. Each entry is a session plus its break, with start and end times, its own topic and its own preset (Classic, Deep Work, Flow State or Custom). The timer follows the plan; the active entry is highlighted and finished ones slide out after 5 seconds. Every session can get its own start time (e.g. one at 16:00 after a free afternoon — the gap shows as "Free"): the big timer counts down to it, then the session and its music start by themselves (can be turned off in Settings). The last session has no break after it
+- **Now playing**, simple (one line) or with cover & controls (Settings → Appearance): album cover, song progress, play/pause, previous/next, save to Liked Songs and a fold-out “Up next” queue (`N` = next song)
+- **Background colour from the album cover** (Settings → Appearance, optional)
+- **Separate volume for focus and breaks** (optional; not on Apple devices — Spotify doesn't allow volume control there)
+- **Music per planned session** (optional): each session in the schedule can have its own playlist, e.g. classical for chemistry
 - Two minutes before a planned start the app checks that Spotify is open on a device and warns you if not; if your chosen device is offline, the music plays on another one that is online
 - **Ambient sound** without Spotify (Settings): rain, ocean waves, fireplace, brown/pink/white noise — generated in the browser, fades in and out with the timer, optionally also during breaks
 - **Installable app** (PWA): add it to your home screen / install it in Chrome or Edge — opens in its own window and works offline
@@ -25,7 +29,7 @@ A calm, full-screen Pomodoro timer meant to run on a second monitor while you st
 - **+5 min** button under the controls makes the current phase longer; the schedule moves along
 - **Weekly statistics** (chart icon, bottom left): focus time per day, total, daily average, best day and streak, with previous weeks
 - Optionally hide the schedule/statistics panels together with the controls while the timer runs
-- Keyboard: `Space` start/pause · `R` reset · `S` skip · `E` +5 min · `1`–`4` modes · `P` schedule · `W` weekly statistics · `T` theme · `F` fullscreen · `M` mini timer
+- Keyboard: `Space` start/pause · `R` reset · `S` skip · `E` +5 min · `1`–`4` modes · `P` schedule · `W` weekly statistics · `T` theme · `F` fullscreen · `M` mini timer · `N` next song
 
 ## Spotify setup (one time)
 

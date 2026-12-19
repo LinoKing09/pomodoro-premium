@@ -35,6 +35,11 @@
     deviceId: '',
     playlists: { focus: null, break: null },
     order: { focus: 'shuffle', break: 'continuous' },
+    coverTint: false,
+    npStyle: 'simple',
+    npQueueOpen: false,
+    phaseVolume: { on: false, focus: 70, break: 35 },
+    sessionMusic: false,
     ambient: 'off',
     ambientVolume: 40,
     ambientBreaks: false,
@@ -52,6 +57,7 @@
   settings.playlists = { ...DEFAULTS.playlists, ...settings.playlists };
   settings.order = { ...DEFAULTS.order, ...settings.order };
   settings.custom = { ...DEFAULTS.custom, ...settings.custom };
+  settings.phaseVolume = { ...DEFAULTS.phaseVolume, ...settings.phaseVolume };
   const saveSettings = () => store.set('pomo.settings', settings);
 
   let timer = { phase: 'focus', running: false, endAt: 0, remaining: null, long: false, count: 0, itemId: null, ...store.get('pomo.timer', {}) };
@@ -544,17 +550,59 @@
     const t = Math.max(0, Math.floor(ms / 1000));
     return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
   };
+  let lastState = null;
+  const PLAY_SVG = '<svg viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></svg>';
+  const PAUSE_SVG = '<svg viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>';
+  /** Cover art of a track or episode; `small` for list thumbnails. */
+  const artOf = (item, small) => {
+    const imgs = item?.album?.images || item?.images || item?.show?.images || [];
+    return (small ? imgs[imgs.length - 1] : imgs[1] || imgs[0])?.url || '';
+  };
+  const artistsOf = item => (item?.artists || (item?.show ? [item.show] : [])).map(a => a.name).join(', ');
+  /** "Focus music", "Break music" or the session's own playlist, when Spotify plays one of ours. */
+  function contextLabel(uri) {
+    if (!uri) return '';
+    const own = currentItem()?.music;
+    if (own?.uri === uri) return own.name;
+    if (settings.playlists.focus?.uri === uri) return settings.playlists.focus.name;
+    if (settings.playlists.break?.uri === uri) return settings.playlists.break.name;
+    return '';
+  }
+
   function showTrack(st) {
+    lastState = st;
+    const card = $('npCard');
     if (!st?.item) {
       track = null;
-      el.nowPlaying.hidden = true;
+      el.nowPlaying.hidden = card.hidden = true;
+      coverTint.set('');
       return;
     }
-    const artists = (st.item.artists || (st.item.show ? [st.item.show] : [])).map(a => a.name).join(', ');
+    const extended = settings.npStyle === 'extended';
+    const artists = artistsOf(st.item);
     $('npTitle').textContent = artists ? `${st.item.name} — ${artists}` : st.item.name;
     el.nowPlaying.classList.toggle('paused', !st.is_playing);
-    el.nowPlaying.hidden = false;
+    el.nowPlaying.hidden = extended;
+    const changed = track?.uri !== st.item.uri;
     track = { progress: st.progress_ms || 0, duration: st.item.duration_ms || 0, playing: !!st.is_playing, at: Date.now(), uri: st.item.uri };
+
+    card.hidden = !extended;
+    card.classList.toggle('paused', !st.is_playing);
+    setText($('npSong'), st.item.name);
+    setText($('npArtist'), [artists, contextLabel(st.context?.uri)].filter(Boolean).join(' · '));
+    setText($('npDevice'), st.device?.name || '');
+    const art = artOf(st.item);
+    const coverEl = $('npCover');
+    if (coverEl.dataset.src !== art) {
+      coverEl.dataset.src = art;
+      coverEl.style.backgroundImage = art ? `url("${art}")` : '';
+      coverEl.innerHTML = art ? '' : NOTE_ICON;
+    }
+    const play = $('npPlay');
+    const icon = st.is_playing ? 'pause' : 'play';
+    if (play.dataset.icon !== icon) { play.dataset.icon = icon; play.innerHTML = st.is_playing ? PAUSE_SVG : PLAY_SVG; }
+    if (changed || nowPlayingCard.stale()) nowPlayingCard.trackChanged(st.item);
+    coverTint.set(settings.coverTint ? artOf(st.item, false) : '');
     renderTrackTime();
   }
   let trackEndPoll = null;
@@ -563,6 +611,11 @@
     const pos = track.progress + (track.playing ? Date.now() - track.at : 0);
     const shown = Math.min(pos, track.duration || pos);
     $('npTime').textContent = track.duration ? `${clock(shown)} / ${clock(track.duration)}` : clock(shown);
+    if (settings.npStyle === 'extended') {
+      setText($('npPos'), clock(shown));
+      setText($('npDur'), clock(track.duration));
+      $('npFill').style.width = track.duration ? `${(shown / track.duration) * 100}%` : '0%';
+    }
     // Song is over: ask Spotify for the next one instead of waiting for the regular poll.
     if (track.playing && track.duration && pos > track.duration + 1500 && trackEndPoll !== track.uri) {
       trackEndPoll = track.uri;
@@ -582,6 +635,7 @@
     let restoreVolume = null; // volume to return to after a fade-out
     let fadeDevice = null;
     let device = null;        // the device actually in use (the saved one, or a fallback)
+    let loadedPl = null;      // the playlist/album that was started last
     let checkedFor = '';      // planned start that the device check already ran for
 
     const FADE_STEPS = 6;
@@ -641,8 +695,38 @@
       else toast(err.message || 'Spotify request failed.');
     }
 
+    /** The music for a phase: a planned session's own playlist wins over the focus music. */
+    function playlistFor(phase) {
+      if (phase === 'focus' && settings.sessionMusic && currentItem()?.music) return currentItem().music;
+      return settings.playlists[phase];
+    }
+
+    /** "Separate volume for focus and breaks": glide to the phase's level. False when not possible. */
+    async function applyPhaseVolume(phase) {
+      const pv = settings.phaseVolume;
+      if (!pv.on) return false;
+      const saved = restoreVolume;
+      try {
+        const st = await Spotify.state();
+        const d = st?.device;
+        if (!d?.supports_volume) return false; // e.g. iPhones
+        const target = pv[phase === 'focus' ? 'focus' : 'break'];
+        const from = d.volume_percent ?? target;
+        restoreVolume = null;
+        const steps = settings.fade && Math.abs(target - from) > 4 ? FADE_STEPS : 1;
+        for (let i = 1; i <= steps; i++) {
+          await Spotify.volume(from + (target - from) * (i / steps), d.id);
+          if (i < steps) await sleep(FADE_STEP_MS);
+        }
+        return true;
+      } catch {
+        restoreVolume = saved;
+        return false;
+      }
+    }
+
     async function savePosition(phase) {
-      const pl = settings.playlists[phase];
+      const pl = loadedPl;
       if (!pl || settings.order[phase] !== 'continuous') return;
       const st = await Spotify.state();
       if (st?.item && playlistId(st.context?.uri) === pl.id) {
@@ -696,8 +780,7 @@
       }
     }
 
-    async function playPhase(phase) {
-      const pl = settings.playlists[phase];
+    async function playPhase(phase, pl = playlistFor(phase)) {
       if (!pl) {
         // No playlist for this phase: silence.
         if (ours) await Spotify.pause(device ?? settings.deviceId).catch(() => {});
@@ -726,6 +809,7 @@
       });
       device ??= settings.deviceId;
       loadedPhase = phase;
+      loadedPl = pl;
       ours = true;
       await sleep(350);
       await Spotify.shuffle(order === 'shuffle', device).catch(() => {});
@@ -743,7 +827,7 @@
           el.nowPlaying.title = st.device?.name ? `Playing on ${st.device.name}` : '';
           // Keep "continue where I left off" positions fresh.
           if (active() && st.is_playing && loadedPhase) {
-            const pl = settings.playlists[loadedPhase];
+            const pl = loadedPl;
             if (pl && settings.order[loadedPhase] === 'continuous' && playlistId(st.context?.uri) === pl.id) {
               positions[pl.id] = { trackUri: st.item.uri, progressMs: st.progress_ms || 0 };
               savePositions();
@@ -753,7 +837,7 @@
           showTrack(null);
         }
       } catch {}
-      if (document.visibilityState === 'visible') pollTimer = setTimeout(poll, 15000);
+      if (document.visibilityState === 'visible') pollTimer = setTimeout(poll, settings.npStyle === 'extended' ? 10000 : 15000);
     }
 
     return {
@@ -761,10 +845,10 @@
       onStart(phase) {
         enqueue(async () => {
           try {
-            if (loadedPhase === phase) { await onDevice(id => Spotify.resume(id)); ours = true; }
+            if (loadedPhase === phase && loadedPl?.uri === playlistFor(phase)?.uri) { await onDevice(id => Spotify.resume(id)); ours = true; }
             else await playPhase(phase);
           } finally {
-            if (ours) await fadeIn();
+            if (ours) { if (!(await applyPhaseVolume(phase))) await fadeIn(); }
             else await restore();
           }
         });
@@ -792,10 +876,202 @@
       },
       test(phase) {
         if (!settings.playlists[phase]) return toast(`Pick a ${phase} playlist first.`);
-        queue = queue.then(() => playPhase(phase)).then(() => toast(`Playing your ${phase} playlist.`)).catch(handleError);
+        queue = queue.then(() => playPhase(phase, settings.playlists[phase])).then(() => toast(`Playing your ${phase} playlist.`)).catch(handleError);
       },
-      forget() { loadedPhase = null; ours = false; device = null; },
+      forget() { loadedPhase = null; loadedPl = null; ours = false; device = null; },
+      /** Play/pause button on the now-playing card (only the music, not the timer). */
+      toggle() {
+        queue = queue.then(async () => {
+          if (lastState?.is_playing) {
+            await Spotify.pause(device ?? settings.deviceId);
+            ours = false;
+          } else {
+            await onDevice(id => Spotify.resume(id));
+            ours = !!loadedPhase;
+          }
+          await sleep(300);
+          await poll();
+        }).catch(handleError);
+      },
+      skip(dir) {
+        queue = queue.then(async () => {
+          await onDevice(id => (dir > 0 ? Spotify.next(id) : Spotify.previous(id)));
+          await sleep(450);
+          await poll();
+        }).catch(handleError);
+      },
+      /** A volume slider moved: apply it right away when that phase's music is playing. */
+      volumeChanged(phase) {
+        if (!active() || !ours || loadedPhase !== phase || !settings.phaseVolume.on) return;
+        enqueue(() => applyPhaseVolume(phase));
+      },
+      /** A planned session got new music while it is playing: switch over. */
+      sessionMusicChanged() {
+        if (!timer.running || timer.phase !== 'focus' || !active()) return;
+        this.leave('focus');
+        this.onStart('focus');
+      },
       precheck,
+    };
+  })();
+
+  /* ---------- Now-playing card: like, skip and the queue ("Up next") ---------- */
+  const nowPlayingCard = (() => {
+    let likedFor = '';   // track id whose "liked" state is shown
+    let queueFor = '';   // track uri the queue was loaded for
+    const like = $('npLike');
+    const queueBtn = $('npQueueBtn');
+    const queueBox = $('npQueue');
+    const trackId = () => (lastState?.item?.type === 'track' ? lastState.item.id : '');
+
+    async function loadLiked(id) {
+      likedFor = id;
+      like.hidden = !id;
+      like.setAttribute('aria-pressed', 'false');
+      if (!id || Spotify.hasScope('user-library-read') !== true) return;
+      try {
+        const saved = await Spotify.isSaved(id);
+        if (likedFor === id) like.setAttribute('aria-pressed', String(saved));
+      } catch {}
+    }
+
+    async function toggleLike() {
+      const id = trackId();
+      if (!id) return;
+      if (Spotify.hasScope('user-library-modify') !== true) {
+        return toast('To save songs, connect Spotify once more: Settings → Disconnect → Connect Spotify.', 7000);
+      }
+      const on = like.getAttribute('aria-pressed') !== 'true';
+      like.setAttribute('aria-pressed', String(on));
+      try {
+        await Spotify.save(id, on);
+        toast(on ? 'Saved to your Liked Songs.' : 'Removed from your Liked Songs.');
+      } catch (err) {
+        like.setAttribute('aria-pressed', String(!on));
+        toast(err.status === 403 ? 'Spotify did not allow saving — connect Spotify once more in Settings.' : (err.message || 'Could not save the song.'));
+      }
+    }
+
+    async function loadQueue() {
+      const uri = lastState?.item?.uri || '';
+      queueFor = uri;
+      const ul = $('npQueueList');
+      try {
+        const items = (await Spotify.queue()).slice(0, 3);
+        if (queueFor !== uri) return;
+        ul.innerHTML = items.length ? '' : '<li class="empty">Nothing queued.</li>';
+        for (const it of items) {
+          const li = document.createElement('li');
+          li.innerHTML = '<i class="c"></i><span><b></b><small></small></span><span class="len"></span>';
+          const art = artOf(it, true);
+          if (art) li.querySelector('.c').style.backgroundImage = `url("${art}")`;
+          li.querySelector('b').textContent = it.name;
+          li.querySelector('small').textContent = artistsOf(it);
+          li.querySelector('.len').textContent = it.duration_ms ? clock(it.duration_ms) : '';
+          ul.append(li);
+        }
+      } catch {
+        if (queueFor === uri) ul.innerHTML = '<li class="empty">Could not load the queue.</li>';
+      }
+    }
+
+    function setQueueOpen(open) {
+      settings.npQueueOpen = open;
+      saveSettings();
+      queueBox.hidden = !open;
+      queueBtn.setAttribute('aria-expanded', String(open));
+      queueBtn.title = open ? 'Hide up next' : 'Up next';
+      if (open && queueFor !== lastState?.item?.uri) loadQueue();
+    }
+
+    like.onclick = toggleLike;
+    $('npPrev').onclick = () => music.skip(-1);
+    $('npNext').onclick = () => music.skip(1);
+    $('npPlay').onclick = () => music.toggle();
+    queueBtn.onclick = () => setQueueOpen(queueBox.hidden);
+    queueBox.hidden = !settings.npQueueOpen;
+    queueBtn.setAttribute('aria-expanded', String(!!settings.npQueueOpen));
+
+    return {
+      trackChanged(item) {
+        if (settings.npStyle !== 'extended') { likedFor = queueFor = ''; return; }
+        loadLiked(item.type === 'track' ? item.id : '');
+        if (settings.npQueueOpen) loadQueue();
+      },
+      /** The card was hidden (simple style) while the song changed. */
+      stale: () => settings.npStyle === 'extended' && likedFor !== trackId(),
+    };
+  })();
+
+  /* ---------- Background colour from the album cover ---------- */
+  const coverTint = (() => {
+    let current = '';
+    const cache = new Map();
+
+    /** Average colour of the cover, with colourful pixels counting more than grey ones. */
+    function colourOf(url) {
+      if (cache.has(url)) return Promise.resolve(cache.get(url));
+      return new Promise(resolve => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          try {
+            const size = 24;
+            const canvas = document.createElement('canvas');
+            canvas.width = canvas.height = size;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(img, 0, 0, size, size);
+            const data = ctx.getImageData(0, 0, size, size).data;
+            let r = 0, g = 0, b = 0, total = 0;
+            for (let i = 0; i < data.length; i += 4) {
+              const [pr, pg, pb] = [data[i], data[i + 1], data[i + 2]];
+              const w = 0.05 + (Math.max(pr, pg, pb) - Math.min(pr, pg, pb)) / 255;
+              r += pr * w; g += pg * w; b += pb * w; total += w;
+            }
+            const rgb = [r / total, g / total, b / total];
+            cache.set(url, rgb);
+            resolve(rgb);
+          } catch { resolve(null); } // the image did not allow reading its pixels
+        };
+        img.onerror = () => resolve(null);
+        img.src = url;
+      });
+    }
+
+    /** Same hue, but dark enough for white text: a deep background like the themes'. */
+    function shades([r, g, b]) {
+      r /= 255; g /= 255; b /= 255;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b);
+      let h = 0;
+      const d = max - min;
+      if (d) {
+        if (max === r) h = ((g - b) / d) % 6;
+        else if (max === g) h = (b - r) / d + 2;
+        else h = (r - g) / d + 4;
+      }
+      h = Math.round(h * 60 + 360) % 360;
+      const l = (max + min) / 2;
+      const sat = d ? d / (1 - Math.abs(2 * l - 1)) : 0;
+      const s = Math.round(Math.min(sat, 0.7) * 100);
+      return { bg1: `hsl(${h} ${s}% 8%)`, bg2: `hsl(${h} ${s}% 22%)`, panel: `hsl(${h} ${s}% 13%)` };
+    }
+
+    function apply(vars) {
+      const style = document.body.style;
+      for (const key of ['bg1', 'bg2', 'panel']) {
+        if (vars) style.setProperty(`--${key}`, vars[key]);
+        else style.removeProperty(`--${key}`);
+      }
+      document.body.classList.toggle('tinted', !!vars);
+    }
+
+    return {
+      set(url) {
+        if (url === current) return;
+        current = url;
+        if (!url) return apply(null);
+        colourOf(url).then(rgb => { if (current === url) apply(rgb ? shades(rgb) : null); });
+      },
     };
   })();
 
@@ -965,7 +1241,7 @@
       li.innerHTML = `<div class="when"><input class="start-input" type="text" inputmode="numeric" maxlength="5" placeholder="hh:mm" spellcheck="false" autocomplete="off" aria-label="Start time" title="Start time (24 h) — the schedule starts automatically then" hidden><span class="t1"></span><span class="t2"></span></div>
         <div class="what">
           <input class="topic" type="text" maxlength="80" placeholder="Topic" aria-label="Session topic">
-          <div class="meta"><select class="preset" aria-label="Session preset"></select><span class="len"></span></div>
+          <div class="meta"><select class="preset" aria-label="Session preset"></select><span class="len"></span><button class="music-chip empty" type="button" hidden></button></div>
         </div>
         <div class="acts">
           <button class="icon-btn del" title="Remove session" aria-label="Remove session">${X_ICON}</button>
@@ -982,6 +1258,7 @@
       });
       topic.addEventListener('keydown', e => { if (e.key === 'Enter') topic.blur(); });
       select.addEventListener('change', () => setPreset(li._row.item, select.value));
+      li.querySelector('.music-chip').addEventListener('click', () => pickMusic(li._row.item));
       li.querySelector('.del').addEventListener('click', () => remove(li._row.item));
       const grip = li.querySelector('.grip');
       grip.addEventListener('pointerdown', e => startDrag(e, li));
@@ -1023,6 +1300,17 @@
       if (select.value !== presetId) select.value = presetId;
       select.disabled = !!r.past || !!r.item.free;
       setText(li.querySelector('.len'), `${r.min} min`);
+      const chip = li.querySelector('.music-chip');
+      chip.hidden = !settings.sessionMusic || !!r.item.free;
+      chip.disabled = !!r.past;
+      const m = r.item.music;
+      const chipKey = m ? `${m.id}|${m.image}` : '';
+      if (chip.dataset.key !== chipKey || !chip.innerHTML) {
+        chip.dataset.key = chipKey;
+        chip.classList.toggle('empty', !m);
+        chip.innerHTML = m ? `${cover(m.image)}<span>${esc(m.name)}</span>` : '+ Music';
+        chip.title = m ? `Music: ${m.name} — click to change` : 'Choose music for this session';
+      }
       li.querySelector('.del').hidden = !!r.past || !!r.item.free || !canRemove(r.item);
       li.querySelector('.grip').hidden = !!r.past || !movable(r.item) || plan.filter(movable).length < 2;
       // Every upcoming session can get its own start time (e.g. 16:00 after a free afternoon).
@@ -1098,6 +1386,22 @@
         li.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         if (!item.topic) li.querySelector('.topic').focus();
       }
+    }
+
+    function pickMusic(item) {
+      if (!Spotify.isConnected()) return toast('Connect Spotify in Settings first.');
+      picker.open('focus', {
+        title: item.topic ? `Music for “${item.topic}”` : 'Music for this session',
+        current: item.music || null,
+        onChoose: p => {
+          if (p) item.music = p;
+          else delete item.music;
+          savePlan();
+          render();
+          if (item === currentItem()) music.sessionMusicChanged();
+          toast(p ? `This session plays ${p.name}.` : 'This session uses the standard focus music.');
+        },
+      });
     }
 
     function setPreset(item, id) {
@@ -1192,7 +1496,7 @@
       if (!plan.length) return;
       const name = prompt('Name for this template:', list.length ? '' : 'My study day');
       if (!name || !name.trim()) return;
-      const items = plan.map(i => ({ preset: i.preset, topic: i.topic || '', ...(i.at ? { time: hhmm(i.at) } : {}) }));
+      const items = plan.map(i => ({ preset: i.preset, topic: i.topic || '', ...(i.at ? { time: hhmm(i.at) } : {}), ...(i.music ? { music: i.music } : {}) }));
       const existing = list.find(t => t.name.toLowerCase() === name.trim().toLowerCase());
       if (existing) {
         if (!confirm(`Replace the template “${existing.name}”?`)) return;
@@ -1210,7 +1514,7 @@
       if (plan.length > keep.length && !confirm(`Replace your current schedule with “${t.name}”?`)) return;
       let skipped = 0;
       const items = t.items.map(i => {
-        const item = { id: newId(), preset: i.preset, topic: i.topic || '' };
+        const item = { id: newId(), preset: i.preset, topic: i.topic || '', ...(i.music ? { music: i.music } : {}) };
         if (i.time) {
           // Start times are kept as clock times; one that has passed today is left out.
           const [h, m] = i.time.split(':').map(Number);
@@ -1393,6 +1697,59 @@
     settings.theme = b.dataset.value; saveSettings(); applyTheme();
   }));
 
+  // Now playing: simple line or the card with cover, controls and queue
+  function renderNpStyle() {
+    document.querySelectorAll('#npStyleSeg button').forEach(b => b.classList.toggle('active', b.dataset.value === settings.npStyle));
+  }
+  document.querySelectorAll('#npStyleSeg button').forEach(b => b.addEventListener('click', () => {
+    settings.npStyle = b.dataset.value;
+    saveSettings();
+    renderNpStyle();
+    showTrack(lastState);
+    if (Spotify.isConnected()) music.poll();
+  }));
+  renderNpStyle();
+  bindToggle('optCoverTint', 'coverTint', input => {
+    showTrack(lastState);
+    if (input.checked && !lastState?.item) toast('The colour shows up while Spotify plays something.');
+  });
+
+  // Separate volume for focus and breaks
+  {
+    const pv = settings.phaseVolume;
+    const box = $('phaseVolumeBox');
+    $('optPhaseVolume').checked = pv.on;
+    box.hidden = !pv.on;
+    $('optPhaseVolume').addEventListener('change', e => {
+      pv.on = e.target.checked;
+      box.hidden = !pv.on;
+      saveSettings();
+      if (pv.on) music.volumeChanged(timer.phase === 'focus' ? 'focus' : 'break');
+    });
+    for (const phase of ['focus', 'break']) {
+      const input = $(phase === 'focus' ? 'volFocus' : 'volBreak');
+      const out = $(phase === 'focus' ? 'volFocusOut' : 'volBreakOut');
+      let wait = null;
+      input.value = pv[phase];
+      out.textContent = `${pv[phase]} %`;
+      input.addEventListener('input', () => {
+        pv[phase] = Number(input.value);
+        out.textContent = `${pv[phase]} %`;
+        saveSettings();
+        clearTimeout(wait);
+        wait = setTimeout(() => music.volumeChanged(phase), 350);
+      });
+    }
+  }
+
+  // Music per planned session
+  bindToggle('optSessionMusic', 'sessionMusic', input => {
+    $('sessionMusicHint').hidden = !input.checked;
+    schedule.render();
+    if (input.checked && panels.current() !== 'plan') toast('Pick the music for each session in the schedule (calendar icon).', 5000);
+  });
+  $('sessionMusicHint').hidden = !settings.sessionMusic;
+
   function renderOrderSegs() {
     document.querySelectorAll('[data-order]').forEach(seg => {
       seg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.value === settings.order[seg.dataset.order]));
@@ -1468,15 +1825,18 @@
   /* Picker: own playlists, Spotify search, pasted links, or whatever is playing right now. */
   const picker = (() => {
     let phase = 'focus';
+    let target = null; // a planned session: { title, current, onChoose }
     let searchTimer = null;
     let searchId = 0;
     const input = $('pickerInput');
     const list = $('pickerList');
     const label = $('pickerLabel');
 
-    function open(which) {
+    function open(which, opts = null) {
       phase = which;
-      $('pickerTitle').textContent = which === 'focus' ? 'Focus music' : 'Break music';
+      target = opts;
+      $('pickerTitle').textContent = opts?.title || (which === 'focus' ? 'Focus music' : 'Break music');
+      if (!loadedLists && Spotify.isConnected()) refreshSpotifyUI().then(() => { if (isOpen() && !input.value.trim()) showMine(); });
       input.value = '';
       $('picker').hidden = false;
       showMine();
@@ -1488,7 +1848,7 @@
     function show(title, items, emptyText) {
       label.textContent = title;
       list.innerHTML = '';
-      const current = settings.playlists[phase];
+      const current = target ? target.current : settings.playlists[phase];
       if (!items.length) {
         list.innerHTML = `<li class="picker-empty">${esc(emptyText)}</li>`;
         return;
@@ -1499,7 +1859,9 @@
         if (p && current && p.id === current.id) b.className = 'selected';
         b.innerHTML = p
           ? `${cover(p.image)}<span class="item-text"><strong>${esc(p.name)}</strong><small>${esc(describe(p))}</small></span>`
-          : `${cover('')}<span class="item-text"><strong>No music</strong><small>Silence during this phase</small></span>`;
+          : target
+            ? `${cover('')}<span class="item-text"><strong>Standard focus music</strong><small>${esc(settings.playlists.focus?.name || 'None picked yet')}</small></span>`
+            : `${cover('')}<span class="item-text"><strong>No music</strong><small>Silence during this phase</small></span>`;
         b.onclick = () => choose(p);
         li.appendChild(b);
         list.appendChild(li);
@@ -1511,6 +1873,12 @@
     }
 
     function choose(p) {
+      if (target) {
+        const t = target;
+        close();
+        t.onChoose(p ? { ...p } : null);
+        return;
+      }
       settings.playlists[phase] = p ? { ...p } : null;
       saveSettings();
       renderChoices();
@@ -1633,6 +2001,7 @@
       case 't': cycleTheme(); break;
       case 'f': toggleFullscreen(); break;
       case 'm': mini.toggle(); break;
+      case 'n': if (Spotify.isConnected()) music.skip(1); break;
       case 'p': panels.toggle('plan'); break;
       case 'w': panels.toggle('stats'); break;
       case '1': case '2': case '3': case '4': setMode(modes()[Number(e.key) - 1].id); break;

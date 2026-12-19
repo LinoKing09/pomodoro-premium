@@ -9,6 +9,8 @@ const Spotify = (() => {
     'user-read-currently-playing',
     'playlist-read-private',
     'playlist-read-collaborative',
+    'user-library-read',
+    'user-library-modify',
   ].join(' ');
   const TOKEN_KEY = 'pomo.spotify.token';
   const PKCE_KEY = 'pomo.spotify.pkce';
@@ -95,6 +97,7 @@ const Spotify = (() => {
       access_token: data.access_token,
       refresh_token: data.refresh_token || token?.refresh_token,
       expires_at: Date.now() + (data.expires_in - 60) * 1000,
+      scope: data.scope || token?.scope || '',
     };
     write(TOKEN_KEY, token);
   }
@@ -212,6 +215,17 @@ const Spotify = (() => {
 
   const dev = deviceId => ({ device_id: deviceId || undefined });
 
+  /** Liked Songs: the classic /me/tracks endpoints, with the newer /me/library ones as fallback. */
+  async function library(method, trackId) {
+    try {
+      return await api(method, method === 'GET' ? '/me/tracks/contains' : '/me/tracks', { query: { ids: trackId } });
+    } catch (err) {
+      if (![404, 410].includes(err.status)) throw err;
+      const uris = `spotify:track:${trackId}`;
+      return api(method, method === 'GET' ? '/me/library/contains' : '/me/library', { query: { uris } });
+    }
+  }
+
   return {
     redirectUri,
     setClientId(id) { clientId = (id || '').trim(); },
@@ -232,5 +246,12 @@ const Spotify = (() => {
     shuffle: (on, deviceId) => api('PUT', '/me/player/shuffle', { query: { state: on, ...dev(deviceId) } }),
     volume: (pct, deviceId) => api('PUT', '/me/player/volume', { query: { volume_percent: Math.round(pct), ...dev(deviceId) } }),
     repeat: (mode, deviceId) => api('PUT', '/me/player/repeat', { query: { state: mode, ...dev(deviceId) } }),
+    next: deviceId => api('POST', '/me/player/next', { query: dev(deviceId) }),
+    previous: deviceId => api('POST', '/me/player/previous', { query: dev(deviceId) }),
+    queue: async () => (await api('GET', '/me/player/queue'))?.queue || [],
+    isSaved: async trackId => !!(await library('GET', trackId))?.[0],
+    save: (trackId, on) => library(on ? 'PUT' : 'DELETE', trackId),
+    /** null when the granted scopes are unknown (logged in with an older version). */
+    hasScope: name => (token?.scope ? token.scope.split(' ').includes(name) : null),
   };
 })();

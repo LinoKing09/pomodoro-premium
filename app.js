@@ -221,6 +221,13 @@
     const item = currentItem();
     if (timer.phase === 'focus') {
       if (completed) { logSession(mode().focus); count += 1; }
+      if (item && plan.length === 1) {
+        // Last planned session: no break after it, the schedule is done.
+        plan.shift();
+        savePlan();
+        timer = { phase: 'focus', running: false, endAt: 0, remaining: null, long: false, count, itemId: null };
+        return true;
+      }
       const long = settings.longBreak && count >= settings.longEvery;
       timer = { phase: 'break', running: false, endAt: 0, remaining: null, long, count, itemId: item?.id || null };
       return false;
@@ -766,7 +773,7 @@
       };
       if (timer.phase === 'focus') {
         rows.push({ key: `${first.id}:focus`, kind: 'focus', item: first, min: mode().focus, start: end0 - duration(), end: end0, active: true });
-        breakAfter(first);
+        if (first !== plan[plan.length - 1]) breakAfter(first); // no break after the last session
       } else {
         rows.push({ key: `${first.id}:break`, kind: 'break', item: first, long: timer.long, min: mode()[phaseKey()], start: end0 - duration(), end: end0, active: true });
         if (timer.long) count = 0;
@@ -776,7 +783,7 @@
         const min = presetById(item.preset).focus;
         rows.push({ key: `${item.id}:focus`, kind: 'focus', item, min, start: t, end: t + ms(min) });
         t += ms(min);
-        breakAfter(item);
+        if (item !== plan[plan.length - 1]) breakAfter(item);
       }
       return rows;
     }

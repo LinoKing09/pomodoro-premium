@@ -31,7 +31,7 @@
     fade: true,
     longBreak: true,
     longEvery: 4,
-    custom: { focus: 30, break: 5, long: 15 },
+    customModes: [], // [{ id, name, focus, break, long }] — modes the user made
     deviceId: '',
     playlists: { focus: null, break: null },
     order: { focus: 'shuffle', break: 'continuous' },
@@ -56,9 +56,9 @@
   const settings = { ...DEFAULTS, ...store.get('pomo.settings', {}) };
   settings.playlists = { ...DEFAULTS.playlists, ...settings.playlists };
   settings.order = { ...DEFAULTS.order, ...settings.order };
-  settings.custom = { ...DEFAULTS.custom, ...settings.custom };
   settings.phaseVolume = { ...DEFAULTS.phaseVolume, ...settings.phaseVolume };
   const saveSettings = () => store.set('pomo.settings', settings);
+  if (!Array.isArray(settings.customModes)) settings.customModes = [];
 
   let timer = { phase: 'focus', running: false, endAt: 0, remaining: null, long: false, count: 0, itemId: null, ...store.get('pomo.timer', {}) };
   const saveTimer = () => store.set('pomo.timer', timer);
@@ -75,6 +75,16 @@
     const old = store.get('pomo.planStart', null);
     if (old && plan[0] && !plan[0].at) { plan[0].at = old; savePlan(); }
     try { localStorage.removeItem('pomo.planStart'); } catch {}
+  }
+  if (settings.custom) {
+    // Older versions had one "Custom" mode with minutes set in the settings: keep it as a mode of its own if it was used.
+    const c = { focus: 30, break: 5, long: 15, ...settings.custom };
+    const used = settings.mode === 'custom' || plan.some(i => i.preset === 'custom') ||
+      store.get('pomo.templates', []).some(t => t.items?.some(i => i.preset === 'custom')) ||
+      c.focus !== 30 || c.break !== 5 || c.long !== 15;
+    if (used && !settings.customModes.some(m => m.id === 'custom')) settings.customModes.push({ id: 'custom', name: 'Custom', focus: c.focus, break: c.break, long: c.long });
+    delete settings.custom;
+    saveSettings();
   }
   const newId = () => Math.random().toString(36).slice(2, 10);
 
@@ -305,7 +315,7 @@
   };
 
   /* ---------- Timer ---------- */
-  const modes = () => [...PRESETS, { id: 'custom', name: 'Custom', ...settings.custom }];
+  const modes = () => [...PRESETS, ...settings.customModes];
   const presetById = id => modes().find(m => m.id === id) || PRESETS[0];
   /** The plan item the timer is in right now (always the first one), or null. */
   const currentItem = () => (timer.itemId && plan[0]?.id === timer.itemId ? plan[0] : null);
@@ -590,8 +600,13 @@
     // Screen wake lock + keep-alive while the timer runs or counts down to the planned start.
     const active = timer.running || wait != null;
     if (active !== lastActive) { lastActive = active; updateWakeLock(); }
-    const modesKey = `${activeModeId()}|${JSON.stringify(settings.custom)}`;
-    if (modesKey !== lastModes) { lastModes = modesKey; renderModes(); }
+    const modesKey = `${activeModeId()}|${JSON.stringify(settings.customModes)}`;
+    if (modesKey !== lastModes) {
+      const changed = lastModes && lastModes.slice(lastModes.indexOf('|')) !== modesKey.slice(modesKey.indexOf('|'));
+      lastModes = modesKey;
+      renderModes();
+      if (changed) schedule.rebuild();
+    }
     syncIntent();
     renderStats();
     afterRender();
@@ -636,15 +651,212 @@
 
   function renderModes() {
     el.modes.innerHTML = '';
-    for (const m of modes()) {
+    const active = activeModeId();
+    const label = m => `${esc(m.name)}<small>${m.focus}/${m.break}</small>`;
+    const tip = m => `${m.focus} min focus · ${m.break} min break · ${m.long} min long break`;
+    PRESETS.forEach(m => {
       const b = document.createElement('button');
-      b.className = 'mode' + (m.id === activeModeId() ? ' active' : '');
-      b.innerHTML = `${m.name}<small>${m.focus}/${m.break}</small>`;
-      b.title = `${m.focus} min focus · ${m.break} min break · ${m.long} min long break`;
-      b.onclick = () => setMode(m.id);
+      b.className = 'mode' + (m.id === active ? ' active' : '');
+      b.innerHTML = label(m);
+      b.title = tip(m);
+      b.onclick = () => { customBar.open(false); setMode(m.id); };
       el.modes.appendChild(b);
-    }
+    });
+    // "Custom": opens the bar with the user's own modes. Shows the one in use when it is one of them.
+    const own = settings.customModes.find(m => m.id === active);
+    const t = document.createElement('button');
+    t.className = 'mode custom-toggle' + (own ? ' active' : '');
+    t.id = 'customToggle';
+    t.setAttribute('aria-expanded', String(customBar.isOpen()));
+    t.setAttribute('aria-controls', 'customBar');
+    t.innerHTML = (own ? label(own) : 'Custom') + CHEVRON;
+    t.title = own ? tip(own) : 'Your own modes';
+    t.onclick = () => customBar.open(!customBar.isOpen());
+    el.modes.appendChild(t);
+    customBar.render();
   }
+  const CHEVRON = '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+  const esc = str => String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  /* Own modes: the "Custom" button folds out a bar with them, plus "+" to make a new one. */
+  const customBar = (() => {
+    const bar = $('customBar');
+    const wrap = bar.parentElement;
+    let open = false;
+    const PENCIL = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>';
+    const PLUS = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+
+    function render() {
+      const toggle = $('customToggle');
+      toggle?.setAttribute('aria-expanded', String(open));
+      toggle?.classList.toggle('open', open);
+      bar.hidden = !open;
+      if (!open) return;
+      const active = activeModeId();
+      bar.innerHTML = '';
+      for (const m of settings.customModes) {
+        const chip = document.createElement('div');
+        chip.className = 'cmode' + (m.id === active ? ' active' : '');
+        chip.innerHTML = `<button type="button" class="cmode-pick">${esc(m.name)}<small>${m.focus}/${m.break}</small></button>` +
+          `<button type="button" class="cmode-edit" aria-label="Edit ${esc(m.name)}" title="Edit">${PENCIL}</button>`;
+        chip.title = `${m.focus} min focus · ${m.break} min break · ${m.long} min long break`;
+        chip.querySelector('.cmode-pick').onclick = () => { openBar(false); setMode(m.id); };
+        chip.querySelector('.cmode-edit').onclick = () => edit(m);
+        bar.append(chip);
+      }
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'cmode-add' + (settings.customModes.length ? '' : ' wide');
+      add.title = add.ariaLabel = 'New mode';
+      add.innerHTML = PLUS + (settings.customModes.length ? '' : '<span>New mode</span>');
+      add.onclick = () => edit(null);
+      bar.append(add);
+      place();
+    }
+
+    // Starts under the "Custom" button and grows to the right; rows wrap when they don't fit.
+    function place() {
+      const toggle = $('customToggle');
+      if (!open || !toggle) return;
+      const gutter = 12;
+      bar.style.maxWidth = `${Math.min(560, innerWidth - gutter * 2)}px`;
+      bar.style.width = '';
+      // Wrapped rows leave the box at full width: shrink it to the widest row.
+      // (offset* sizes, because the opening animation scales the box.)
+      const right = Math.max(...[...bar.children].map(c => c.offsetLeft + c.offsetWidth));
+      bar.style.width = `${Math.ceil(right + parseFloat(getComputedStyle(bar).paddingRight) + 2)}px`;
+      const w = bar.offsetWidth;
+      const left = Math.max(gutter, Math.min(toggle.getBoundingClientRect().left - 4, innerWidth - gutter - w));
+      bar.style.left = `${left - wrap.getBoundingClientRect().left}px`;
+    }
+
+    function openBar(on) {
+      if (on === open) return;
+      open = on;
+      render();
+    }
+
+    document.addEventListener('pointerdown', e => {
+      if (open && !e.target.closest('#customBar, #customToggle, .dialog-back')) openBar(false);
+    }, true);
+    addEventListener('resize', place);
+
+    /* Make or change a mode: name and minutes. */
+    function edit(m) {
+      ui.closeMenu();
+      const fields = [['focus', 'Focus', 5], ['break', 'Break', 1], ['long', 'Long break', 5]];
+      const values = m ? { focus: m.focus, break: m.break, long: m.long } : { focus: 45, break: 10, long: 20 };
+      const back = document.createElement('div');
+      back.className = 'dialog-back';
+      back.innerHTML = `<div class="dialog mode-dialog" role="dialog" aria-modal="true" aria-label="${m ? 'Edit mode' : 'New mode'}">
+        <h3>${m ? 'Edit mode' : 'New mode'}</h3>
+        <label class="dialog-label">Name
+          <input type="text" class="dialog-input mode-name" maxlength="24" spellcheck="false" autocomplete="off" placeholder="e.g. Exam prep">
+        </label>
+        <div class="steppers">${fields.map(([k, label]) => `
+          <div class="stepper" data-key="${k}"><span>${label}</span>
+            <div class="step"><button type="button" class="step-btn" data-d="-1" aria-label="Less ${label.toLowerCase()}">−</button><input type="text" inputmode="numeric" maxlength="3" aria-label="${label} minutes"><button type="button" class="step-btn" data-d="1" aria-label="More ${label.toLowerCase()}">+</button></div>
+            <small>min</small></div>`).join('')}
+        </div>
+        <div class="dialog-actions">
+          ${m ? '<button type="button" class="btn dialog-delete">Delete</button>' : ''}
+          <button type="button" class="btn dialog-cancel">Cancel</button><button type="button" class="btn dialog-ok">${m ? 'Save' : 'Create'}</button>
+        </div>
+      </div>`;
+      const name = back.querySelector('.mode-name');
+      name.value = m ? m.name : '';
+      const shake = node => { node.focus(); node.classList.add('shake'); setTimeout(() => node.classList.remove('shake'), 400); };
+      const clamp = v => Math.min(240, Math.max(1, Math.round(v)));
+      for (const [k, , stepBy] of fields) {
+        const box = back.querySelector(`.stepper[data-key="${k}"]`);
+        const input = box.querySelector('input');
+        input.value = values[k];
+        input.addEventListener('change', () => {
+          const v = Number(input.value);
+          if (v >= 1) values[k] = clamp(v);
+          input.value = values[k];
+        });
+        box.querySelectorAll('.step-btn').forEach(b => b.addEventListener('click', () => {
+          const d = Number(b.dataset.d);
+          const v = Number(input.value) >= 1 ? clamp(Number(input.value)) : values[k];
+          // Steps of 5 snap to round numbers (12 → 15, not 17), but go down to 1 at the bottom.
+          values[k] = clamp(stepBy > 1 ? (d > 0 ? Math.floor(v / stepBy) * stepBy + stepBy : Math.max(1, Math.ceil(v / stepBy) * stepBy - stepBy)) : v + d);
+          input.value = values[k];
+        }));
+      }
+      const previous = document.activeElement;
+      const close = () => { back.remove(); previous?.focus?.(); };
+      const save = () => {
+        const n = name.value.trim();
+        if (!n) return shake(name);
+        for (const [k] of fields) {
+          const input = back.querySelector(`.stepper[data-key="${k}"] input`);
+          const v = Number(input.value);
+          if (!(v >= 1 && v <= 240)) { toast('Use 1–240 minutes.'); return shake(input); }
+          values[k] = clamp(v);
+        }
+        close();
+        if (m) {
+          const active = activeModeId() === m.id;
+          const old = duration();
+          Object.assign(m, { name: n, ...values });
+          saveSettings();
+          active ? retime(old) : render();
+        } else {
+          const id = newId();
+          settings.customModes.push({ id, name: n, ...values });
+          saveSettings();
+          openBar(false);
+          render();
+          setMode(id);
+        }
+      };
+      back.querySelector('.dialog-ok').onclick = save;
+      back.querySelector('.dialog-cancel').onclick = close;
+      back.querySelector('.dialog-delete')?.addEventListener('click', async () => {
+        close();
+        await remove(m);
+      });
+      back.addEventListener('pointerdown', e => { if (e.target === back) close(); });
+      back.addEventListener('keydown', e => {
+        e.stopPropagation();
+        if (e.key === 'Escape') { e.preventDefault(); close(); }
+        else if (e.key === 'Enter' && e.target.matches('input')) { e.preventDefault(); e.target.dispatchEvent(new Event('change')); save(); }
+        else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          const box = e.target.closest('.stepper');
+          if (box && e.target.matches('input')) { e.preventDefault(); box.querySelectorAll('.step-btn')[e.key === 'ArrowUp' ? 1 : 0].click(); }
+        } else if (e.key === 'Tab') { // keep the focus inside the dialog
+          const f = [...back.querySelectorAll('input, button')];
+          const i = f.indexOf(document.activeElement);
+          e.preventDefault();
+          f[(i + (e.shiftKey ? -1 : 1) + f.length) % f.length].focus();
+        }
+      });
+      document.body.append(back);
+      name.focus();
+      name.select();
+    }
+
+    async function remove(m) {
+      const planned = plan.some(i => i.preset === m.id);
+      const ok = await ui.confirm(`Delete “${m.name}”?`, {
+        text: planned ? 'Sessions in your schedule with this mode switch to Classic.' : '',
+        ok: 'Delete', danger: true,
+      });
+      if (!ok) return;
+      const active = activeModeId() === m.id;
+      const old = duration();
+      settings.customModes = settings.customModes.filter(x => x.id !== m.id);
+      plan.forEach(i => { if (i.preset === m.id) i.preset = 'classic'; });
+      if (settings.mode === m.id) settings.mode = 'classic';
+      saveSettings();
+      savePlan();
+      active ? retime(old) : render();
+      toast(`Deleted “${m.name}”.`);
+    }
+
+    return { render, open: openBar, isOpen: () => open, edit };
+  })();
 
   function applyTheme() {
     document.documentElement.dataset.theme = settings.theme;
@@ -1646,7 +1858,14 @@
       lastRender = '';
     };
     $('planClear').onclick = clear;
-    return { render, retire };
+    // The list of modes changed: build the rows again so their mode menus are up to date.
+    function rebuild() {
+      for (const li of rowEls.values()) li.remove();
+      rowEls.clear();
+      render();
+    }
+
+    return { render, retire, rebuild };
   })();
 
   /* Schedule templates: save a plan you repeat often and load it again with one click. */
@@ -1878,20 +2097,6 @@
   longEvery.value = settings.longEvery;
   longEvery.onchange = () => { settings.longEvery = Number(longEvery.value); saveSettings(); render(); };
 
-  for (const key of ['focus', 'break', 'long']) {
-    const input = $(`custom-${key}`);
-    input.value = settings.custom[key];
-    input.addEventListener('change', () => {
-      const v = Math.round(Number(input.value));
-      if (!(v >= 1 && v <= 240)) { input.value = settings.custom[key]; return toast('Use 1–240 minutes.'); }
-      input.value = v;
-      settings.custom[key] = v;
-      saveSettings();
-      renderModes();
-      render();
-    });
-  }
-
   document.querySelectorAll('#themeSeg button').forEach(b => b.addEventListener('click', () => {
     settings.theme = b.dataset.value; saveSettings(); applyTheme();
   }));
@@ -2005,7 +2210,6 @@
   }
 
   const NOTE_ICON = '<svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>';
-  const esc = str => String(str ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const cover = url => url ? `<img class="cover" src="${esc(url)}" alt="" loading="lazy">` : `<span class="cover">${NOTE_ICON}</span>`;
   function describe(p) {
     const kind = p.type === 'album' ? 'Album' : 'Playlist';
@@ -2183,6 +2387,7 @@
   }
 
   document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && customBar.isOpen()) return customBar.open(false);
     if (e.key === 'Escape' && picker.isOpen()) return picker.close();
     if (e.key === 'Escape' && templates.isOpen()) return templates.close();
     if (e.key === 'Escape' && document.body.classList.contains('drawer-open')) return openDrawer(false);
@@ -2204,7 +2409,11 @@
       case 'n': if (Spotify.isConnected()) music.skip(1); break;
       case 'p': panels.toggle('plan'); break;
       case 'w': panels.toggle('stats'); break;
-      case '1': case '2': case '3': case '4': setMode(modes()[Number(e.key) - 1].id); break;
+      case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9': {
+        const m = modes()[Number(e.key) - 1];
+        if (m) setMode(m.id);
+        break;
+      }
     }
   });
 

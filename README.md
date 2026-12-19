@@ -6,7 +6,7 @@ A calm, full-screen Pomodoro timer meant to run on a second monitor while you st
 
 ## Features
 
-- Modes (focus/break/long break): **Classic** 25/5/15, **Deep Work** 50/10/30, **Flow State** 90/20/40, plus a **Custom** mode with your own times
+- Modes (focus/break/long break): **Classic** 25/5/15, **Deep Work** 50/10/30, **Flow State** 90/20/40, plus **your own modes**: the **Custom** button folds out a bar with them — name and times per mode, ✎ to change or delete one later, **+** at the end to make a new one; when they don't fit in one row they continue below. Keys 1–9 pick a mode
 - Long break after every N sessions (default 4), shown as dots under the phase label
 - Two themes: **Midnight** (dark blue, default) and **Pomodoro** (red); the colors shift subtly during breaks
 - Spotify: one playlist for focus, one for breaks, each with **Shuffle** or **Continue where I left off**. Any playlist or album works: search, paste a share link, or use what is currently playing. Music fades out/in between phases (on devices that allow volume control). Playback runs on any device of your account (e.g. your phone on a Bluetooth speaker)
@@ -15,7 +15,7 @@ A calm, full-screen Pomodoro timer meant to run on a second monitor while you st
 - Keeps switching phases while the tab is in the background; if the browser put the tab to sleep, it catches up the moment it wakes (music included)
 - Current song with its playback time in the corner
 - “What are you working on?” line and a daily session counter
-- **Schedule** (calendar icon, bottom left): plan your sessions like a timetable. Each entry is a session plus its break, with start and end times, its own topic and its own preset (Classic, Deep Work, Flow State or Custom). The timer follows the plan; the active entry is highlighted and finished ones slide out after 5 seconds. Every session can get its own start time (e.g. one at 16:00 after a free afternoon — the gap shows as "Free"): the big timer counts down to it, then the session and its music start by themselves (can be turned off in Settings). The last session has no break after it
+- **Schedule** (calendar icon, bottom left): plan your sessions like a timetable. Each entry is a session plus its break, with start and end times, its own topic and its own preset (Classic, Deep Work, Flow State or one of your own modes). The timer follows the plan; the active entry is highlighted and finished ones slide out after 5 seconds. Every session can get its own start time (e.g. one at 16:00 after a free afternoon — the gap shows as "Free"): the big timer counts down to it, then the session and its music start by themselves (can be turned off in Settings). The last session has no break after it
 - **Now playing**, simple (one line) or with cover & controls (Settings → Appearance): album cover, song progress, play/pause, previous/next, save to Liked Songs and a fold-out “Up next” queue (`N` = next song)
 - **Background colour from the album cover** (Settings → Appearance, optional)
 - **Separate volume for focus and breaks** (optional; not on Apple devices — Spotify doesn't allow volume control there)

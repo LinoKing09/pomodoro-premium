@@ -142,7 +142,7 @@ test.describe('Menus and dialogs', () => {
     const preset = page.locator('#planList .plan-row.focus .cselect.preset').nth(1);
     await expect(preset).toHaveText('Classic');
     await preset.click();
-    await expect(page.locator('.cmenu-item')).toHaveText(['Classic', 'Deep Work', 'Flow State', 'Custom']);
+    await expect(page.locator('.cmenu-item')).toHaveText(['Classic', 'Deep Work', 'Flow State']);
     await page.locator('.cmenu-item', { hasText: 'Deep Work' }).click();
     await expect(preset).toHaveText('Deep Work');
     await expect(page.locator('#planSummary')).toHaveText('2 sessions · done at 14:20');

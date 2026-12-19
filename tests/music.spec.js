@@ -24,9 +24,7 @@ test.describe('Music', () => {
 
     await page.click('#settingsBtn');
     await expect(page.locator('#npStyleSeg button')).toHaveText(['Simple Player', 'Advanced Player']);
-    await expect(page.locator('#npControlsRow')).toBeHidden(); // only for the advanced player
     await page.click('#npStyleSeg button[data-value="extended"]');
-    await expect(page.locator('#npControlsRow')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.locator('#npCard')).toBeVisible();
     await expect(page.locator('#nowPlaying')).toBeHidden();
@@ -50,17 +48,28 @@ test.describe('Music', () => {
     await expect(page.locator('#npQueue')).toBeVisible(); // remembered
     await page.click('#npQueueBtn');
     await expect(page.locator('#npQueue')).toBeHidden();
+  });
 
-    // The play controls can be hidden; like and queue stay.
+  test('the player can hide with the controls while the mouse rests (option)', async ({ page }) => {
+    await seed(page, { spotify: true, settings: { autoHide: true, npStyle: 'extended' } });
+    await mockSpotify(page, { player, devices: [{ id: 'LAPTOP', name: 'My Laptop', is_active: true }] });
+    await page.goto('/');
     await page.click('#settingsBtn');
-    await page.click('#optNpControls');
+    await page.click('#optHidePlayer');
     await page.keyboard.press('Escape');
-    for (const id of ['#npPrev', '#npPlay', '#npNext']) await expect(page.locator(id)).toBeHidden();
-    await expect(page.locator('#npLike')).toBeVisible();
-    await expect(page.locator('#npQueueBtn')).toBeVisible();
-    await page.reload();
+    await page.click('#startBtn');
+    await page.clock.runFor(5000);
+    await expect(page.locator('body')).toHaveClass(/idle/);
+    await expect(page.locator('#npCard')).toBeHidden();
+    await page.mouse.move(300, 300);
     await expect(page.locator('#npCard')).toBeVisible();
-    await expect(page.locator('#npPlay')).toBeHidden(); // remembered
+    // Without the option it only dims.
+    await page.click('#settingsBtn');
+    await page.click('#optHidePlayer');
+    await page.keyboard.press('Escape');
+    await page.clock.runFor(5000);
+    await expect(page.locator('body')).toHaveClass(/idle/);
+    await expect(page.locator('#npCard')).toBeVisible();
   });
 
   test('background colour follows the album cover (option)', async ({ page }) => {
